@@ -48,9 +48,10 @@ planned work; they are not results of the validated Condition A experiment.
 ```mermaid
 flowchart LR
     A[CS-Dialogue public train] --> T[Condition A CTC fine-tuning]
-    T --> M[Pretrained XLS-R encoder + CTC head]
+    T --> C[Dev-selected checkpoint]
+    V[CS-Dialogue public dev] -->|checkpoint selection| C
+    C --> M[Pretrained XLS-R encoder + CTC head]
     M --> D[Greedy CTC decoding]
-    V[CS-Dialogue public dev] -->|checkpoint selection| T
     P[CS-Dialogue public test] --> E[MER evaluation]
     D --> E
 ```
@@ -82,8 +83,8 @@ uv run python -m codeswitch_asr.finetune evaluate --checkpoint checkpoints/ft_cs
 
 ## Experiments
 
-Each model changes one thing from the previous one. Every fine-tuned model starts from the
-same pretrained encoder.
+Condition A is implemented and validated. A-noise and B describe planned comparisons;
+each fine-tuned condition is intended to start from the same pretrained encoder.
 
 | Experiment | Training data | Config | Implementation / validation |
 |---|---|---|---|
@@ -129,7 +130,7 @@ configuration.
 
 ## AI usage log
 
-AI usage documentation is maintained separately. Transcripts, if any, are in `transcripts/`.
+AI usage log content is pending. Transcripts, if any, are in `transcripts/`.
 
 ## Team
 
@@ -142,8 +143,8 @@ MIT for the code -- see `LICENSE`. Datasets keep their own licenses.
 
 ## References
 
-- Lovenia et al., "ASCEND: A Spontaneous Chinese-English Dataset for Code-switching in
-  Multi-turn Conversation," LREC 2022.
+- Zhou et al., "CS-Dialogue: A 104-Hour Dataset of Spontaneous Mandarin-English
+  Code-Switching Dialogues for Speech Recognition," arXiv:2502.18913, 2025.
 - Graves et al., "Connectionist Temporal Classification: Labelling Unsegmented Sequence
   Data with Recurrent Neural Networks," ICML 2006.
 - Baevski et al., "wav2vec 2.0: A Framework for Self-Supervised Learning of Speech
