@@ -88,60 +88,132 @@ uv run python -m codeswitch_asr.finetune evaluate `
 
 ## W&B tracking and timing
 
-Authenticate on the workstation with `wandb login` (or provide the API key through
-the W&B-supported `WANDB_API_KEY` environment variable; never put credentials in
-YAML or source). The comparison runs use entity/project `codeswitch-asr` and group
-`condition-comparison`. Set `WANDB_ENTITY`, `WANDB_PROJECT`, or
-`WANDB_RUN_GROUP` to override those defaults. `WANDB_MODE=offline` selects offline
-logging; `WANDB_MODE=online` uploads runs, while `wandb.enabled: false` or
-`--disable-wandb` disables tracking. Checkpoint artifacts are off by default and
-are uploaded only when `wandb.log_model: true`.
+### Setup
 
-The experiment configs tag the clean, noise, and private-data comparisons as
-`A`, `A-noise`, and `B`. Do not start A-noise or B until their data pipelines have
-been integrated and smoke-tested. The validated Condition A configuration remains
-`configs/ft_cs_dialogue_validated.yaml` and is not changed by these tracking settings.
+Authenticate on the workstation with `wandb login` (or the W&B-supported `WANDB_API_KEY`
+environment variable; never put credentials in YAML, source, or commits). Comparison runs
+live in entity `codeswitch-asr`, project `codeswitch-asr`, group `condition-comparison`.
+`WANDB_ENTITY`, `WANDB_PROJECT`, `WANDB_RUN_GROUP` and `WANDB_MODE` override the YAML
+(precedence: CLI flag > environment > YAML > these defaults). `WANDB_MODE=offline` logs
+locally; `wandb.enabled: false` or `--disable-wandb` turns tracking off. Model-checkpoint
+artifacts are uploaded only when `wandb.log_model: true` (default `false`). Recordings,
+transcripts and prediction CSVs are never uploaded; manifest evaluation (`--manifest`) stays
+local and rejects `--wandb-run-id`.
 
-Each epoch reports and stores `epoch_train_seconds` and `dev_eval_seconds` in
-`validation_progress.json`. Training time spans the training loop; Dev time spans
-the model-selection Dev evaluation (the configured full Dev set or Dev subset).
-`time/epoch_minutes` is wall time from the beginning of training through the end
-of that Dev evaluation, so it includes both phases and loop overhead; it is not
-pure training time. Live timing stops at the end of Dev evaluation and excludes
-checkpoint writes, later diagnostics, and final evaluation. By contrast,
-historical backfilled wall-clock durations are reconstructed from checkpoint
-timestamps and include checkpoint overhead as well as evaluation. W&B logs these
-three durations as `time/epoch_train_minutes`,
-`time/dev_eval_minutes`, and `time/epoch_minutes`. Training-step `train/*` metrics
-use `train/global_step`; Dev, timing, epoch loss, subset, CTC, and fixed-utterance
-metrics use `epoch`, allowing epoch curves to be compared across conditions.
+`configs/ft_cs_dialogue.yaml`, `ft_cs_dialogue_noise.yaml` and `ft_cs_dialogue_noise_ours.yaml`
+carry the tags `A`, `A-noise` and `B`. **A-noise and B must wait** until the noise-augmentation
+and private-data pipelines are integrated and smoke-tested (the training CLI still rejects
+their training sets). The reported Condition A result comes from
+`configs/ft_cs_dialogue_validated.yaml`, which is unchanged.
 
-The historical A run predates exact phase timing. Backfill can reconstruct total
-epoch wall time from checkpoint file modification times, but cannot recover
-training-only and Dev-only durations. Missing intervals stay unavailable; the
-known 115.1-minute total covers epochs 2–5 only and must be treated as partial.
-Run the backfill locally first with `--dry-run`, and upload only after reviewing
-the output:
+### Condition A is already in W&B — do not retrain or re-upload it
+
+Condition A was trained with W&B disabled and later backfilled as run `A_clean`, ID
+`2mwhcmeh`. **Keep that run.** Do not create a second backfill. To align its metadata with
+A-noise/B (group `condition-comparison`, tags `A` + `backfilled`, summary keys below), update it
+in place:
 
 ```powershell
+# 1) fully local: prints the planned history/summary, never imports or contacts W&B
 uv run python scripts/wandb_backfill_run.py `
+  --run-id 2mwhcmeh --name A_clean `
   --run-dir checkpoints/ft_cs_dialogue_validated `
-  --config configs/ft_cs_dialogue_validated.yaml `
-  --name A --test-json checkpoints/A_clean_public_test_metrics.json --dry-run
+  --test-json checkpoints/A_clean_public_test_metrics.json --dry-run
+# 2) read-only preview: reads the existing run and prints the exact diff, writes nothing
+uv run python scripts/wandb_backfill_run.py `
+  --run-id 2mwhcmeh --name A_clean `
+  --run-dir checkpoints/ft_cs_dialogue_validated `
+  --test-json checkpoints/A_clean_public_test_metrics.json
+# 3) apply the diff (one Public API write); running it again changes nothing
+uv run python scripts/wandb_backfill_run.py `
+  --run-id 2mwhcmeh --name A_clean `
+  --run-dir checkpoints/ft_cs_dialogue_validated `
+  --test-json checkpoints/A_clean_public_test_metrics.json --yes
 ```
 
-Remove `--dry-run` to upload the backfill into the configured group. Public Test
-results are saved beside the checkpoint parent as `public_test_metrics.json`.
-To add the metrics to an existing training run, pass its run ID; this resumes the
-run with `resume="must"` and does not create a new run when the option is omitted:
+The update uses the W&B Public API (`wandb.Api().run(...)`, `run.update()`), never
+`wandb.init`, so it cannot create a run and appends no history. It only adds tags (never
+removes), sets the group, sets summary keys, and removes `time/total_minutes` if a previous
+backfill wrote it for an incomplete set of epochs. It aborts if the run does not exist or if
+its name is not `A_clean`. **Limitation:** W&B cannot rewrite history that was already
+logged. A_clean's existing `time/epoch_minutes` curve stays as uploaded; its meaning is
+recorded in the summary key `time/timing_source = checkpoint_mtime_interval`.
+
+Without `--run-id` the script creates a new run instead; it refuses when a run with the same
+`--name` already exists in the project. That mode is only for runs that were never uploaded.
+
+### Metric axes and keys (identical for A, A-noise and B)
+
+- Step-level (`train/loss`, `train/lr`) use `train/global_step`. They are listed by exact
+  name, not as `train/*`, because `train/epoch_loss` shares the prefix but is epoch-level.
+- Epoch-level (`dev/*`, `time/*`, `train/epoch_loss`, `train_subset/*`, `dev_subset/*`,
+  `ctc/*`, `fixed/*`) use `epoch`.
+- Summary: `best/epoch`, `best/dev_MER`, `best_dev/MER/{CN,EN,MIX}` (full Dev of the
+  selected checkpoint); `test/MER`, `test/loss`, `test/MER/{CN,EN,MIX}` (Public Test);
+  `time/timing_source`, `time/total_minutes` *or* `time/partial_total_minutes`,
+  `time/timed_epochs`, `time/untimed_epochs`, `time/mean_timed_epoch_minutes`.
+- Values are logged at full precision (no rounding of MER/loss).
+
+### Timing definitions
+
+New runs record three durations per epoch (`validation_progress.json` in seconds, W&B in
+minutes), measured with `time.perf_counter()` and a CUDA synchronize at each boundary:
+
+| Key | Starts | Ends | Includes |
+|---|---|---|---|
+| `epoch_train_seconds` / `time/epoch_train_minutes` | top of the epoch's training loop | last optimizer step | forward/backward/optimizer, per-step CTC & gradient diagnostics |
+| `dev_eval_seconds` / `time/dev_eval_minutes` | after training | after model-selection Dev evaluation | full Dev, or the Dev subset when configured |
+| `epoch_seconds` / `time/epoch_minutes` | top of the epoch's training loop | after this epoch's checkpoint writes | everything above + train-subset/fixed-utterance diagnostics + `best`/`epoch-N` checkpoint writes |
+
+Pure training time is `time/epoch_train_minutes`; `time/epoch_minutes` is total epoch wall
+clock. The final full-Dev evaluation of the best checkpoint, model loading and data setup are
+outside every epoch. After `--resume-from-checkpoint`, earlier epochs were not timed by the
+new process, so the total is labelled partial.
+
+**Historical Condition A timing is a different measurement.** It was reconstructed from the
+modification times of consecutive `epoch-N/training_state.pt` files. That interval has the same
+*boundaries* as the new `time/epoch_minutes` (one checkpoint write to the next, so it includes
+Dev evaluation, diagnostics and checkpoint overhead), but it is not a `perf_counter`
+measurement, and it cannot be split into training and Dev time:
+
+| Epoch | Checkpoint-to-checkpoint minutes |
+|---|---:|
+| 1 | unavailable (no previous checkpoint) |
+| 2 | 28.7 |
+| 3 | 28.9 |
+| 4 | 29.1 |
+| 5 | 28.4 |
+
+Mean over the four timed epochs: 28.775 min. `115.1` min is a **partial** total for epochs 2–5
+only, not the total training time. Epoch 1 is not estimated. `time/epoch_train_minutes` and
+`time/dev_eval_minutes` are absent for A. When comparing A with A-noise/B, compare
+`time/epoch_minutes` only, and read A's values as approximate.
+
+### Public Test metrics
+
+`finetune evaluate --split public_test` always writes `public_test_metrics.json` to the
+checkpoint's parent (the run folder, e.g. `checkpoints/ft_cs_dialogue_validated/`), or to
+`--output-dir` when given; it never writes inside the checkpoint folder. Use `--output-dir`
+when evaluating a copy such as `checkpoints/A_clean_best_FROZEN`, whose parent is the shared
+`checkpoints/` folder. Dev evaluation never writes this file.
+
+With `--wandb-run-id ID` the existing run is resumed with `resume="must"` (never created) and
+only its `test/*` summary keys are updated; no history rows are logged. Entity/project come
+from `--wandb-entity`/`--wandb-project`, then the environment, then the YAML, then
+`codeswitch-asr` (the validated A config has no entity, so the default matters). Offline or
+disabled W&B mode is rejected up front instead of silently dropping the upload. For A-noise or
+B, after training:
 
 ```powershell
 uv run python -m codeswitch_asr.finetune evaluate `
-  --checkpoint "checkpoints\ft_cs_dialogue_validated\best" `
-  --config configs/ft_cs_dialogue_validated.yaml `
+  --checkpoint "checkpoints\ft_cs_dialogue_noise\best" `
+  --config configs/ft_cs_dialogue_noise.yaml `
   --dataset-root "$env:CS_DIALOGUE_ROOT" `
   --split public_test --device cuda --wandb-run-id RUN_ID
 ```
+
+Condition A's Public Test result is already in `checkpoints/A_clean_public_test_metrics.json`
+and is applied through the backfill update above; it does not need to be re-evaluated.
 
 The 50-sample run records fixed-subset train loss/MER and the configured dev
 subset loss/MER in `validation_progress.json`. When a dev subset is configured,
