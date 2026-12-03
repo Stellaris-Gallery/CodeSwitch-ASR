@@ -57,6 +57,40 @@ def ctc_text_from_transcript(text: str) -> str:
     return "|".join(tokenize(text))
 
 
+_CJK_RANGES = ((0x3400, 0x4DBF), (0x4E00, 0x9FFF), (0x3007, 0x3007))
+DELIMITER_POLICIES = ("all", "latin_only")
+
+
+def _is_cjk(token: str) -> bool:
+    return len(token) == 1 and any(lo <= ord(token) <= hi for lo, hi in _CJK_RANGES)
+
+
+def apply_delimiter_policy(ctc_text: str, policy: str = "all") -> str:
+    """Rewrite where the ``|`` delimiter appears in a CTC target string.
+
+    ``all``          -- unchanged project contract: ``|`` between every MER token,
+                        including between two Chinese characters (那|你|呢).
+    ``latin_only``   -- keep ``|`` only between two non-CJK tokens (English words /
+                        digit runs).  ``normalize.tokenize`` already splits every
+                        CJK character and every CJK/Latin boundary, so this target
+                        decodes to exactly the same MER tokens while removing a
+                        label that has no acoustic correlate inside Chinese speech.
+    """
+    if policy == "all":
+        return ctc_text
+    if policy != "latin_only":
+        raise ValueError(f"delimiter policy must be one of {DELIMITER_POLICIES}")
+    tokens = [token for token in ctc_text.split("|") if token]
+    if not tokens:
+        return ""
+    pieces = [tokens[0]]
+    for previous, current in zip(tokens, tokens[1:]):
+        if not _is_cjk(previous) and not _is_cjk(current):
+            pieces.append("|")
+        pieces.append(current)
+    return "".join(pieces)
+
+
 def read_kaldi(path: Path) -> dict[str, str]:
     """Read the official Kaldi ID/value index; reject duplicate and malformed IDs."""
     if not path.is_file():
@@ -282,9 +316,19 @@ def build_processor(vocab_file: Path, pretrained_model: str = "facebook/wav2vec2
 class CSDialogueCTCDataset(Dataset):
     """Lazily read WAVs and create input_values/CTC labels on demand."""
 
-    def __init__(self, records: list[ASRRecord], processor, *, allow_oov: bool = False):
+    def __init__(
+        self,
+        records: list[ASRRecord],
+        processor,
+        *,
+        allow_oov: bool = False,
+        delimiter_policy: str = "all",
+    ):
+        if delimiter_policy not in DELIMITER_POLICIES:
+            raise ValueError(f"delimiter policy must be one of {DELIMITER_POLICIES}")
         self.records = records
         self.processor = processor
+        self.delimiter_policy = delimiter_policy
         vocab = processor.tokenizer.get_vocab()
         if not allow_oov:
             for row in records:
@@ -302,8 +346,9 @@ class CSDialogueCTCDataset(Dataset):
         values = self.processor.feature_extractor(
             audio, sampling_rate=SAMPLE_RATE, return_attention_mask=True
         ).input_values[0]
+        ctc_text = apply_delimiter_policy(row.ctc_text, self.delimiter_policy)
         labels = self.processor.tokenizer(
-            row.ctc_text, add_special_tokens=False
+            ctc_text, add_special_tokens=False
         ).input_ids
         if not labels and row.split == "train":
             raise ValueError(f"Empty CTC target in train: {row.id}")
@@ -311,7 +356,7 @@ class CSDialogueCTCDataset(Dataset):
             raise ValueError(f"CTC blank unexpectedly appears in label target: {row.id}")
         return {
             "id": row.id, "input_values": values,
-            "labels": labels, "text": row.text, "ctc_text": row.ctc_text,
+            "labels": labels, "text": row.text, "ctc_text": ctc_text,
         }
 
 

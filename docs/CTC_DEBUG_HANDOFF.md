@@ -1,5 +1,12 @@
 # CTC Convergence Debugging Handoff
 
+> **Corrections (Claude audit, 2026-12-02).** Several statements below were
+> checked against `src/codeswitch_asr/finetune.py` and corrected in place:
+> checkpoint selection uses the dev *subset* whenever one is configured; the
+> 8-sample and single-utterance commands run far fewer optimizer steps than
+> `--max-steps 200` suggests. The independent findings are in
+> [`CLAUDE_DEBUG_REPORT.md`](CLAUDE_DEBUG_REPORT.md).
+
 This note prepares an independent investigation of the CTC convergence issue on
 `testing/ctc-debug`. It records the current implementation and repeatable
 experiments; it does not propose or apply a fix. Commands assume the repository
@@ -22,8 +29,14 @@ independently reproduced here.
 - Training loads the train manifest and official dev split, uses a dynamically
   padded CTC dataloader, initializes `facebook/wav2vec2-xls-r-300m`, freezes the
   feature encoder per config, and uses AdamW plus the configured scheduler.
-- Dev is used for model selection. Public test evaluation is a separate
-  `evaluate` command and should only be used after selecting a checkpoint.
+- Dev is used for model selection. When `dev_subset_samples` is set (config
+  or `--dev-subset-samples`), every per-epoch selection decision uses the first
+  N dev utterances only (`finetune.py`, the `dev_result = dev_subset_result`
+  branch; `best_metrics.json` records `"selection_scope": "dev_subset"`). The
+  full official dev set is evaluated once, after training, on the selected
+  `best` checkpoint, unless `skip_full_dev_evaluation: true`. Public test
+  evaluation is a separate `evaluate` command and should only be used after
+  selecting a checkpoint.
 - The default experiment uses batch size 8, five epochs, BF16, and summed CTC
   loss. The overfit profiles use mean CTC loss; the code records this parameter
   but does not establish that it causes collapse.
@@ -102,9 +115,13 @@ as pending until locally executed.
 ### Small subset (8 or 50 training utterances)
 
 The checked-in overfit config is the 50-sample profile: mean CTC loss, 20
-epochs, and a 200-sample dev subset for additional metrics. `--max-steps 200`
-caps training steps. Use `--max-train-samples 8` for an eight-sample variant;
-use `50` for the configured-size run:
+epochs, linear decay with 10% warmup, SpecAugment/dropout left on, and a
+200-sample dev subset. `--max-steps 200` is only an upper cap: the step budget
+is `ceil(samples / batch_size) * epochs`, i.e. **20 optimizer steps** for
+`--max-train-samples 8` and **140 steps** for `50`. Both budgets are far below
+what the audit found necessary; see `CLAUDE_DEBUG_REPORT.md` for the probe
+commands that replace these runs. Use `--max-train-samples 8` for an
+eight-sample variant; use `50` for the configured-size run:
 
 ```bash
 uv run python -m codeswitch_asr.finetune train \
@@ -119,15 +136,19 @@ uv run python -m codeswitch_asr.finetune train \
 
 For 50 samples, change the sample limit and output directory to `50` and
 `checkpoints/ctc-debug/overfit-50`. Record the exact command and git commit with
-each result. This profile still evaluates full dev for checkpoint selection;
-the configured dev subset provides extra train/dev subset metrics, not a
-replacement for that selection pass.
+each result. In this profile the 200-utterance dev subset **is** the
+checkpoint-selection metric (`selection_scope: dev_subset`); full dev is only
+re-evaluated once, on the selected checkpoint, after training.
 
 ### Single-utterance diagnostic
 
-The config fixes the training record to `ZH-CN_U0001_S0_103`, runs up to 40
+The config fixes the training record to `ZH-CN_U0001_S0_103`, runs 40
 epochs, disables diagnostic SpecAugment/dropout, and skips final full-dev
-evaluation. Limit to 200 steps for a bounded diagnostic run:
+evaluation. With one utterance and `batch_size: 1` each epoch is one optimizer
+step, so this command performs **exactly 40 optimizer steps** (the first 10
+are warmup); `--max-steps 200` does not extend it. It also evaluates a
+100-utterance dev subset after every step. Prefer
+`python -m codeswitch_asr.ctc_debug probe` for single-utterance questions:
 
 ```bash
 uv run python -m codeswitch_asr.finetune train \
@@ -146,7 +167,12 @@ Use a separate output directory if comparing the two profiles.
 ### Outputs to preserve for investigation
 
 Each run writes `validation_progress.json` under its output directory, along
-with best/sparse checkpoints and applicable metrics. Keep local copies of the
+with best/sparse checkpoints and applicable metrics. Since the audit, each row
+has `dev_selection_scope`, `dev_selection_loss` and `dev_selection_mer`;
+`dev_full_*` keys appear only when the selection scope really is full dev
+(previously they held dev-subset values). Evaluation `loss` is now per target
+token independent of the training reduction (previously, with `sum`, it was
+multiplied by the batch size). Keep local copies of the
 progress JSON, full stdout, exact YAML/config, command, package/hardware
 details, and commit SHA. Do not commit logs containing sensitive information,
 checkpoints, audio, manifests, vocabularies, or local environment details.
