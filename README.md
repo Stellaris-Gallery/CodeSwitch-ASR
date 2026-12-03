@@ -1,21 +1,18 @@
 # CodeSwitch-ASR
 
 **CTC fine-tuning of a pretrained speech encoder for Mandarin-English code-switched
-conversation recorded on a low-cost microphone.**
-COMP 395 (Deep Learning) final project, Occidental College, Fall 2026.
+conversation.** COMP 395 (Deep Learning) final project, Occidental College, Fall 2026.
 
-> Status: Week 1 -- project scaffold. Sections marked TODO are filled in as the project progresses.
+> Status: Condition A (clean CS-Dialogue training) is implemented and GPU-validated.
+> Conditions A-noise and B are configuration-only and are not implemented or validated.
 
 ## Project summary
 
-TODO (final version after results). Working description: off-the-shelf ASR models often
-fail on conversational speech that mixes Mandarin and English within a sentence, and they
-do worse on audio from cheap microphones. We fine-tune a pretrained speech encoder
-(wav2vec 2.0 family) with a CTC output layer on a public code-switching corpus (ASCEND is
-the current candidate), add room noise and simulated reverberation to the training audio,
-and test on the public test split and on our own conversations among international
-students recorded with a low-cost ESP32 board. We also analyze whether errors concentrate
-at the points where speakers switch languages.
+This project fine-tunes a pretrained XLS-R speech encoder with a CTC output layer on
+the public CS-Dialogue Mandarin-English code-switching corpus. Condition A has completed
+GPU validation using the official train, development, and public test splits. Noise
+augmentation, training on private recordings, and switch-point error analysis remain
+planned work; they are not results of the validated Condition A experiment.
 
 ## Research questions
 
@@ -31,14 +28,15 @@ at the points where speakers switch languages.
 |---|---|
 | `pyproject.toml`, `uv.lock` | Reproducible environment (uv) |
 | `configs/` | One YAML file per experiment |
-| `scripts/prepare_data.py` | Download the public corpus; prepare our recordings if present |
+| `scripts/build_cs_dialogue_ctc.py` | Build the train-only CTC vocabulary and training manifest from a local CS-Dialogue copy |
+| `scripts/prepare_data.py` | Placeholder; automated downloading/preparation is not implemented |
 | `src/codeswitch_asr/data.py` | Common dataset format, text normalization, CTC vocabulary, conversation-level splits |
-| `src/codeswitch_asr/augment.py` | Noise augmentation: room tone at a set SNR + simulated reverb (pyroomacoustics) |
+| `src/codeswitch_asr/augment.py` | Audio augmentation helpers; not integrated into a supported training condition |
 | `src/codeswitch_asr/segment.py` | Align ESP32 and phone recordings; cut into utterances |
 | `src/codeswitch_asr/transcribe.py` | Zero-shot reference model; draft transcripts for manual correction |
 | `src/codeswitch_asr/finetune.py` | CTC fine-tuning (pretrained encoder + linear CTC head) with W&B logging |
 | `src/codeswitch_asr/evaluate.py` | Greedy CTC decoding and MER |
-| `src/codeswitch_asr/analysis.py` | Switch-point error rate; CTC frame-probability plots |
+| `src/codeswitch_asr/analysis.py` | Switch-point analysis helpers; not part of validated Condition A results |
 | `tests/` | Sanity tests |
 | `docs/` | Project outline, recording protocol, architecture diagrams |
 | `report/` | LaTeX report source (`.tex`) and compiled PDF |
@@ -47,71 +45,92 @@ at the points where speakers switch languages.
 
 ## Architecture
 
-TODO: replace with the final diagram stored in `docs/architecture/`.
-
 ```mermaid
 flowchart LR
-    A[Public corpus train] --> N[Room tone + reverb]
-    R[ESP32 room tone] --> N
-    N --> T[CTC fine-tuning]
-    O[Our ESP32 conversations] --> S[Segment + transcribe]
-    S -->|2 conversations| T
-    T --> M[Pretrained encoder + linear CTC head]
+    A[CS-Dialogue public train] --> T[Condition A CTC fine-tuning]
+    T --> C[Dev-selected checkpoint]
+    V[CS-Dialogue public dev] -->|checkpoint selection| C
+    C --> M[Pretrained XLS-R encoder + CTC head]
     M --> D[Greedy CTC decoding]
-    S -->|1 held-out conversation| E
-    P[Public corpus test] --> E
-    D --> E[MER + switch-point analysis]
-    Z[Zero-shot reference model] --> E
+    P[CS-Dialogue public test] --> E[MER evaluation]
+    D --> E
 ```
 
 ## Setup & run
 
 Requires [uv](https://docs.astral.sh/uv/). On Windows/Linux, uv installs the CUDA build of
 PyTorch (an NVIDIA driver is required); on macOS it installs the default build (MPS).
+Prepare the CS-Dialogue files locally and set `CS_DIALOGUE_ROOT` to their root directory.
+The validated training pipeline expects its processed manifest and train-only vocabulary
+under that directory; `scripts/prepare_data.py` is currently a placeholder.
 
 ```bash
-uv sync                                                          # 1. build the environment
-uv run python scripts/prepare_data.py --config configs/data.yaml # 2. download / prepare data
-uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue.yaml  # 3. fine-tune
+uv sync
+uv run python scripts/build_cs_dialogue_ctc.py --dataset-root "$CS_DIALOGUE_ROOT"
+uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_validated.yaml --dataset-root "$CS_DIALOGUE_ROOT" --device cuda --disable-wandb
 ```
 
-TODO: zero-shot and evaluation commands.
+The validated config writes to `checkpoints/ft_cs_dialogue_validated`. Do not reuse this
+command to run A-noise or B: the training entry point explicitly rejects their training
+sets until those conditions are implemented.
+
+Evaluate the official Public Test split only after selecting a checkpoint on development
+data. This is the verified interface; it does not perform training or select a checkpoint:
+
+```bash
+uv run python -m codeswitch_asr.finetune evaluate --checkpoint checkpoints/ft_cs_dialogue_validated/best --config configs/ft_cs_dialogue_validated.yaml --dataset-root "$CS_DIALOGUE_ROOT" --split public_test --batch-size 4 --device cuda --mixed-precision bf16
+```
 
 ## Experiments
 
-Each model changes one thing from the previous one. Every fine-tuned model starts from the
-same pretrained encoder.
+Condition A is implemented and validated. A-noise and B describe planned comparisons;
+each fine-tuned condition is intended to start from the same pretrained encoder.
 
-| Experiment | Training data | Config |
-|---|---|---|
-| Zero-shot reference | none (off-the-shelf ASR model) | `configs/eval_zeroshot.yaml` |
-| A | CS-Dialogue public train (clean) | `configs/ft_cs_dialogue.yaml` (implemented) |
-| A-noise | public train + noise augmentation | `configs/ft_cs_dialogue_noise.yaml` (configuration only; augmentation not implemented) |
-| B | A-noise + private training conversations | `configs/ft_cs_dialogue_noise_ours.yaml` (configuration only; private data not implemented) |
+| Experiment | Training data | Config | Implementation / validation |
+|---|---|---|---|
+| Zero-shot reference | none (off-the-shelf ASR model) | `configs/eval_zeroshot.yaml` | Separate Whisper pipeline implemented; comparison not reported here |
+| A | CS-Dialogue public train (clean) | `configs/ft_cs_dialogue_validated.yaml` | Implemented and GPU-validated |
+| A-noise | CS-Dialogue public train with noise augmentation | `configs/ft_cs_dialogue_noise.yaml` | Not implemented or validated; rejected by training CLI |
+| B | A-noise plus private training conversations | `configs/ft_cs_dialogue_noise_ours.yaml` | Not implemented or validated; rejected by training CLI |
 
-Test sets: the public test split and our held-out conversation (ESP32).
+Condition A uses the official public development split for checkpoint selection and the
+official public test split for final evaluation. Private held-out recordings are planned,
+not part of this experiment.
 Metric: MER (character-level for Mandarin, word-level for English).
 
 ## Data & privacy
 
-- The public corpus (ASCEND, CC BY-SA 4.0) is downloaded by `scripts/prepare_data.py`;
-  it is not stored here.
+- The public corpus is [CS-Dialogue](https://huggingface.co/datasets/BAAI/CS-Dialogue),
+  licensed CC BY-NC-SA 4.0; it is not stored here. The license is non-commercial and
+  share-alike. See the dataset card for terms.
 - Our recordings are of real people and are **not** in this repository. They were made
-  with participants' consent (see `docs/recording_protocol.md`). Without them, the
-  public-corpus experiments still run.
+  with participants' consent (see `docs/recording_protocol.md`). Private-data training
+  (Condition B) is not implemented.
 
 ## Results summary
 
-TODO
+Condition A used the fresh XLS-R-300M checkpoint and validated settings in
+`configs/ft_cs_dialogue_validated.yaml`. The best checkpoint was selected using the full
+development split. Results from the GPU validation report:
+
+| Evaluation | MER |
+|---|---:|
+| Full Dev (6,186 utterances) | 21.1120% |
+| Official Public Test (6,257 utterances) | 23.2746% |
+| Code-switching Public Test (MIX, 1,034 utterances) | 22.6935% |
+
+These are Condition A results only. A-noise and B have not been implemented or validated.
+See [`docs/CTC_GPU_VALIDATION_REPORT.md`](docs/CTC_GPU_VALIDATION_REPORT.md) for
+configuration, methodology, subgroup results, and limitations.
 
 ## Training logs
 
-TODO: W&B project link and exported logs in `logs/`.
+No W&B run is required for reproduction; W&B logging is disabled in the validated
+configuration.
 
 ## AI usage log
 
-TODO: summarize how AI tools were used and what value they provided.
-Transcripts are in `transcripts/`.
+AI usage log content is pending. Transcripts, if any, are in `transcripts/`.
 
 ## Team
 
@@ -124,8 +143,8 @@ MIT for the code -- see `LICENSE`. Datasets keep their own licenses.
 
 ## References
 
-- Lovenia et al., "ASCEND: A Spontaneous Chinese-English Dataset for Code-switching in
-  Multi-turn Conversation," LREC 2022.
+- Zhou et al., "CS-Dialogue: A 104-Hour Dataset of Spontaneous Mandarin-English
+  Code-Switching Dialogues for Speech Recognition," arXiv:2502.18913, 2025.
 - Graves et al., "Connectionist Temporal Classification: Labelling Unsegmented Sequence
   Data with Recurrent Neural Networks," ICML 2006.
 - Baevski et al., "wav2vec 2.0: A Framework for Self-Supervised Learning of Speech
