@@ -30,6 +30,10 @@ diagnostic_disable_specaugment_dropout: false
 skip_full_dev_evaluation: false
 checkpoint_save_interval_epochs: 1
 wandb:
+  entity: codeswitch-asr
   project: codeswitch-asr
-  enabled: false
+  group: condition-comparison
+  tags: [A]
+  enabled: true
   mode: online
+  log_model: false

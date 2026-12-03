@@ -86,6 +86,60 @@ uv run python -m codeswitch_asr.finetune evaluate `
   --device cuda
 ```
 
+## W&B tracking and timing
+
+Authenticate on the workstation with `wandb login` (or provide the API key through
+the W&B-supported `WANDB_API_KEY` environment variable; never put credentials in
+YAML or source). The comparison runs use entity/project `codeswitch-asr` and group
+`condition-comparison`. Set `WANDB_ENTITY`, `WANDB_PROJECT`, or
+`WANDB_RUN_GROUP` to override those defaults. `WANDB_MODE=offline` selects offline
+logging; `WANDB_MODE=online` uploads runs, while `wandb.enabled: false` or
+`--disable-wandb` disables tracking. Checkpoint artifacts are off by default and
+are uploaded only when `wandb.log_model: true`.
+
+The experiment configs tag the clean, noise, and private-data comparisons as
+`A`, `A-noise`, and `B`. Do not start A-noise or B until their data pipelines have
+been integrated and smoke-tested. The validated Condition A configuration remains
+`configs/ft_cs_dialogue_validated.yaml` and is not changed by these tracking settings.
+
+Each epoch reports and stores `epoch_train_seconds` and `dev_eval_seconds` in
+`validation_progress.json`. Training time spans the training loop; Dev time spans
+the model-selection Dev evaluation (the configured full Dev set or Dev subset).
+`time/epoch_minutes` is wall time from the beginning of training through the end
+of that Dev evaluation, so it includes both phases and loop overhead; it is not
+pure training time. It excludes later diagnostics, checkpoint writes, and final
+evaluation. W&B logs these three durations as `time/epoch_train_minutes`,
+`time/dev_eval_minutes`, and `time/epoch_minutes`. Training-step `train/*` metrics
+use `train/global_step`; Dev, timing, epoch loss, subset, CTC, and fixed-utterance
+metrics use `epoch`, allowing epoch curves to be compared across conditions.
+
+The historical A run predates exact phase timing. Backfill can reconstruct total
+epoch wall time from checkpoint file modification times, but cannot recover
+training-only and Dev-only durations. Missing intervals stay unavailable; the
+known 115.1-minute total covers epochs 2–5 only and must be treated as partial.
+Run the backfill locally first with `--dry-run`, and upload only after reviewing
+the output:
+
+```powershell
+uv run python scripts/wandb_backfill_run.py `
+  --run-dir checkpoints/ft_cs_dialogue_validated `
+  --config configs/ft_cs_dialogue_validated.yaml `
+  --name A --test-json checkpoints/A_clean_public_test_metrics.json --dry-run
+```
+
+Remove `--dry-run` to upload the backfill into the configured group. Public Test
+results are saved beside the checkpoint parent as `public_test_metrics.json`.
+To add the metrics to an existing training run, pass its run ID; this resumes the
+run with `resume="must"` and does not create a new run when the option is omitted:
+
+```powershell
+uv run python -m codeswitch_asr.finetune evaluate `
+  --checkpoint "checkpoints\ft_cs_dialogue_validated\best" `
+  --config configs/ft_cs_dialogue_validated.yaml `
+  --dataset-root "$env:CS_DIALOGUE_ROOT" `
+  --split public_test --device cuda --wandb-run-id RUN_ID
+```
+
 The 50-sample run records fixed-subset train loss/MER and the configured dev
 subset loss/MER in `validation_progress.json`. When a dev subset is configured,
 intermediate model selection uses that subset (`selection_scope: dev_subset`);

@@ -1,5 +1,7 @@
 """Offline tests for CTC training configuration and entry-point validation."""
 
+import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -14,6 +16,7 @@ from codeswitch_asr.finetune import (
     apply_duration_limit,
     build_parser,
     ctc_diagnostics,
+    define_wandb_metric_axes,
     fixed_utterance_diagnostics,
     gradient_diagnostics,
     get_device,
@@ -39,6 +42,32 @@ def test_training_config_loads_and_validates():
     assert config["train_sets"] == ["public_train"]
     assert config["eval_sets"] == ["public_dev"]
     assert config["wandb"]["project"] == "codeswitch-asr"
+    assert config["wandb"]["enabled"]
+    assert config["wandb"]["tags"] == ["A"]
+
+
+def test_wandb_metric_axes_separate_steps_from_epochs():
+    definitions = []
+
+    class FakeWandb:
+        @staticmethod
+        def define_metric(name, **kwargs):
+            definitions.append((name, kwargs))
+
+    define_wandb_metric_axes(FakeWandb)
+
+    assert definitions == [
+        ("train/global_step", {}),
+        ("train/*", {"step_metric": "train/global_step"}),
+        ("epoch", {}),
+        ("dev/*", {"step_metric": "epoch"}),
+        ("time/*", {"step_metric": "epoch"}),
+        ("train/epoch_loss", {"step_metric": "epoch"}),
+        ("train_subset/*", {"step_metric": "epoch"}),
+        ("dev_subset/*", {"step_metric": "epoch"}),
+        ("ctc/*", {"step_metric": "epoch"}),
+        ("fixed/*", {"step_metric": "epoch"}),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -78,7 +107,6 @@ def test_experiment_configs_match_validated_training_settings(filename):
         "diagnostic_disable_specaugment_dropout",
         "skip_full_dev_evaluation",
         "checkpoint_save_interval_epochs",
-        "wandb",
     )
     assert {key: config[key] for key in shared_keys} == {
         key: reference[key] for key in shared_keys
@@ -117,6 +145,20 @@ def test_experiment_configs_preserve_condition_specific_values(
     assert config["run_name"] == run_name
     assert config["train_sets"] == train_sets
     assert config["output_dir"] == output_dir
+    expected_tags = {
+        "ft_cs_dialogue.yaml": ["A"],
+        "ft_cs_dialogue_noise.yaml": ["A-noise"],
+        "ft_cs_dialogue_noise_ours.yaml": ["B"],
+    }
+    assert config["wandb"] == {
+        "entity": "codeswitch-asr",
+        "project": "codeswitch-asr",
+        "group": "condition-comparison",
+        "tags": expected_tags[filename],
+        "enabled": True,
+        "mode": "online",
+        "log_model": False,
+    }
 
 
 @pytest.mark.parametrize(
@@ -225,6 +267,113 @@ def test_public_test_evaluation_is_a_separate_explicit_cli():
     assert args.batch_size == 4
     assert args.device == "cuda"
     assert args.mixed_precision == "bf16"
+    assert args.wandb_run_id is None
+
+
+def test_public_test_cli_accepts_existing_wandb_run_id():
+    args = build_parser().parse_args([
+        "evaluate", "--checkpoint", "checkpoints/run/best",
+        "--split", "public_test", "--wandb-run-id", "existing-run",
+    ])
+    assert args.wandb_run_id == "existing-run"
+
+
+@pytest.mark.parametrize("wandb_run_id", [None, "existing-run"])
+def test_public_test_metrics_are_saved_and_only_resume_wandb_when_requested(
+    monkeypatch, tmp_path, wandb_run_id
+):
+    checkpoint = tmp_path / "run" / "best"
+    checkpoint.mkdir(parents=True)
+    monkeypatch.setattr(
+        finetune_module,
+        "load_yaml_config",
+        lambda _: {
+            "base_model": "local-model",
+            "data_config": str(tmp_path / "data.yaml"),
+            "wandb": {"entity": "team", "project": "project"},
+        },
+    )
+    (tmp_path / "data.yaml").write_text(
+        yaml.safe_dump({"public": {"root_env": "CS_DIALOGUE_ROOT"}, "vocab": {"path": "vocab.json"}})
+    )
+    monkeypatch.setattr(finetune_module, "build_processor", lambda *_: object())
+    monkeypatch.setattr(finetune_module, "load_official_eval_split", lambda *_: [])
+
+    class FakeDataset:
+        records = []
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __len__(self):
+            return 0
+
+    class FakeModel:
+        def to(self, device):
+            return self
+
+    class FakeModelFactory:
+        @staticmethod
+        def from_pretrained(*args, **kwargs):
+            return FakeModel()
+
+    monkeypatch.setattr(finetune_module, "CSDialogueCTCDataset", FakeDataset)
+    monkeypatch.setattr(finetune_module, "Wav2Vec2ForCTC", FakeModelFactory)
+    result = {
+        "loss": 1.2,
+        "mer": 0.3,
+        "groups": {
+            "<CN>": {"mer": 0.2},
+            "<EN>": {"mer": 0.4},
+            "<MIX>": {"mer": 0.5},
+        },
+    }
+    monkeypatch.setattr(finetune_module, "evaluate", lambda *args, **kwargs: result)
+
+    calls = {}
+
+    class FakeRun:
+        summary = {}
+
+        def finish(self):
+            calls["finished"] = True
+
+    class FakeWandb:
+        @staticmethod
+        def init(**kwargs):
+            calls["init"] = kwargs
+            return FakeRun()
+
+    monkeypatch.setitem(sys.modules, "wandb", FakeWandb)
+
+    actual = finetune_module.evaluate_public_test(
+        checkpoint,
+        dataset_root=tmp_path,
+        config_path="unused.yaml",
+        device_selection="cpu",
+        wandb_run_id=wandb_run_id,
+    )
+
+    assert actual == result
+    assert json.loads((checkpoint.parent / "public_test_metrics.json").read_text()) == result
+    if wandb_run_id is None:
+        assert "init" not in calls
+    else:
+        assert calls["init"] == {
+            "entity": "team",
+            "project": "project",
+            "id": "existing-run",
+            "resume": "must",
+            "mode": None,
+        }
+        assert FakeRun.summary == {
+            "test/MER": 0.3,
+            "test/loss": 1.2,
+            "test/MER/CN": 0.2,
+            "test/MER/EN": 0.4,
+            "test/MER/MIX": 0.5,
+        }
+        assert calls["finished"]
 
 
 def test_documented_condition_a_training_command_matches_cli():

@@ -13,10 +13,10 @@ What it reads (all written by `codeswitch_asr.finetune train`):
 Optional:
     --test-json   the JSON that `finetune evaluate --split public_test` printed, saved to a file
 
-Wall-clock time per epoch is NOT in the logs, so it is reconstructed from file modification
-times (epoch N time = epoch-N save time minus epoch-(N-1) save time; it includes the dev
-evaluation). Run this on the machine that trained, on the ORIGINAL folder: copying the folder
-can reset modification times.
+When exact per-epoch timings are present in validation_progress.json, they are used. For older
+runs they are reconstructed from checkpoint file modification times; this measures total epoch
+time including evaluation and checkpoint overhead, not pure training time. Missing intervals
+remain unavailable. Run this on the original training folder because copying can reset mtimes.
 
 Usage (from the repository root, on the workstation):
     uv run python scripts/wandb_backfill_run.py --run-dir checkpoints/ft_cs_dialogue_validated \
@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 
@@ -65,14 +66,36 @@ def group_mers(result: dict, prefix: str) -> dict[str, float]:
     return out
 
 
+def build_history_rows(history: list[dict], recovered_minutes: list[float | None]) -> list[dict]:
+    rows = []
+    for row, recovered in zip(history, recovered_minutes):
+        train_seconds = row.get("epoch_train_seconds")
+        dev_seconds = row.get("dev_eval_seconds")
+        total_seconds = row.get("epoch_seconds")
+        rows.append({
+            "epoch": row["epoch"],
+            "train/epoch_loss": row.get("train_epoch_loss"),
+            "dev/loss": row.get("dev_full_loss", row.get("dev_selection_loss")),
+            "dev/MER": row.get("dev_full_mer", row.get("dev_selection_mer")),
+            "time/epoch_train_minutes": train_seconds / 60 if train_seconds is not None else None,
+            "time/dev_eval_minutes": dev_seconds / 60 if dev_seconds is not None else None,
+            "time/epoch_minutes": (
+                total_seconds / 60 if total_seconds is not None else recovered
+            ),
+        })
+    return rows
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run-dir", type=Path, required=True, help="training output_dir, e.g. checkpoints/ft_cs_dialogue_validated")
     ap.add_argument("--config", type=Path, required=True, help="the YAML the run was trained with")
     ap.add_argument("--name", required=True, help="W&B run name, e.g. A_clean")
     ap.add_argument("--test-json", type=Path, default=None, help="saved output of `finetune evaluate --split public_test`")
-    ap.add_argument("--project", default="codeswitch-asr")
-    ap.add_argument("--entity", default=None, help="W&B team/user that owns the project (default: your account)")
+    ap.add_argument("--project", default=os.environ.get("WANDB_PROJECT", "codeswitch-asr"))
+    ap.add_argument("--entity", default=os.environ.get("WANDB_ENTITY", "codeswitch-asr"), help="W&B team/user that owns the project")
+    ap.add_argument("--group", default=os.environ.get("WANDB_RUN_GROUP", "condition-comparison"))
+    ap.add_argument("--mode", choices=("online", "offline", "disabled"), default=os.environ.get("WANDB_MODE", "online"))
     ap.add_argument("--dry-run", action="store_true", help="print what would be logged; do not contact W&B")
     args = ap.parse_args()
 
@@ -81,15 +104,7 @@ def main() -> None:
     minutes = epoch_minutes(args.run_dir, len(history))
 
     # ---- one row per epoch, with the same keys live training logs ----
-    rows = []
-    for row, mins in zip(history, minutes):
-        rows.append({
-            "epoch": row["epoch"],
-            "train/epoch_loss": row.get("train_epoch_loss"),
-            "dev/loss": row.get("dev_full_loss", row.get("dev_selection_loss")),
-            "dev/MER": row.get("dev_full_mer", row.get("dev_selection_mer")),
-            "time/epoch_minutes": mins,
-        })
+    rows = build_history_rows(history, minutes)
 
     # ---- summary numbers: best epoch, per-TAG dev MER, public test ----
     summary: dict = {}
@@ -106,9 +121,14 @@ def main() -> None:
         summary["test/MER"] = test.get("mer")
         summary["test/loss"] = test.get("loss")
         summary.update(group_mers(test, "test"))
-    known = [m for m in minutes if m is not None]
+    known = [row["time/epoch_minutes"] for row in rows if row["time/epoch_minutes"] is not None]
     if known:
-        summary["time/total_minutes"] = round(sum(known), 1)
+        total_key = (
+            "time/total_minutes"
+            if len(known) == len(rows)
+            else "time/partial_total_minutes"
+        )
+        summary[total_key] = round(sum(known), 1)
 
     # ---- show it ----
     print(f"{'epoch':>5} {'train_loss':>11} {'dev_loss':>9} {'dev_MER':>8} {'minutes':>8}")
@@ -128,15 +148,27 @@ def main() -> None:
         entity=args.entity,
         name=args.name,
         job_type="train",
-        tags=["backfilled"],
+        group=args.group,
+        tags=["A", "backfilled"],
+        mode=args.mode,
         config={**config, "backfilled_from": str(args.run_dir),
                 "backfilled_at": datetime.now().isoformat(timespec="seconds")},
         notes="Trained with W&B disabled; per-epoch history replayed from saved JSON. "
               "Per-step train loss was not saved, so only epoch-level curves exist.",
     )
     # Plot epoch-level metrics against "epoch" (same as live runs), not W&B's internal step.
+    wandb.define_metric("train/global_step")
+    wandb.define_metric("train/*", step_metric="train/global_step")
     wandb.define_metric("epoch")
-    for pattern in ("dev/*", "train/epoch_loss", "time/*"):
+    for pattern in (
+        "dev/*",
+        "time/*",
+        "train/epoch_loss",
+        "train_subset/*",
+        "dev_subset/*",
+        "ctc/*",
+        "fixed/*",
+    ):
         wandb.define_metric(pattern, step_metric="epoch")
     for r in rows:
         wandb.log({k: v for k, v in r.items() if v is not None})

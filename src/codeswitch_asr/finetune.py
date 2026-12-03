@@ -7,6 +7,7 @@ import json
 import os
 import random
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -516,6 +517,22 @@ def fixed_utterance_diagnostics(
     }
 
 
+def define_wandb_metric_axes(wandb: Any) -> None:
+    wandb.define_metric("train/global_step")
+    wandb.define_metric("train/*", step_metric="train/global_step")
+    wandb.define_metric("epoch")
+    for metric in (
+        "dev/*",
+        "time/*",
+        "train/epoch_loss",
+        "train_subset/*",
+        "dev_subset/*",
+        "ctc/*",
+        "fixed/*",
+    ):
+        wandb.define_metric(metric, step_metric="epoch")
+
+
 def train(
     config: dict[str, Any],
     *,
@@ -799,12 +816,18 @@ def train(
             import wandb as wandb_module
             wandb = wandb_module
             wandb.init(
-                project=wandb_config.get("project", "codeswitch-asr"),
+                entity=os.environ.get("WANDB_ENTITY", wandb_config.get("entity")),
+                project=os.environ.get(
+                    "WANDB_PROJECT", wandb_config.get("project", "codeswitch-asr")
+                ),
                 name=config["run_name"],
+                group=os.environ.get("WANDB_RUN_GROUP", wandb_config.get("group")),
+                tags=wandb_config.get("tags"),
                 config=config,
-                mode=wandb_config.get("mode"),
+                mode=os.environ.get("WANDB_MODE", wandb_config.get("mode")),
                 dir=str(output_dir),
             )
+            define_wandb_metric_axes(wandb)
         except Exception as exc:
             print(f"WARNING: W&B disabled: {exc}")
             wandb = None
@@ -846,6 +869,7 @@ def train(
                 parameter.requires_grad = True
             model.wav2vec2.feature_encoder.train()
 
+        epoch_start_time = time.perf_counter()
         model.train()
         optimizer.zero_grad(set_to_none=True)
         epoch_loss_sum = 0.0
@@ -934,6 +958,8 @@ def train(
                     "train/global_step": global_step,
                 })
 
+        epoch_train_seconds = time.perf_counter() - epoch_start_time
+        dev_eval_start_time = time.perf_counter()
         dev_subset_result = None
         if dev_subset_dataloader is not None:
             dev_subset_result = evaluate(
@@ -946,6 +972,8 @@ def train(
                 model, dev_dataloader, processor, device,
                 mixed_precision=mixed_precision,
             )
+        dev_eval_seconds = time.perf_counter() - dev_eval_start_time
+        epoch_seconds = time.perf_counter() - epoch_start_time
         train_subset_result = None
         if train_subset_dataloader is not None:
             train_subset_result = evaluate(
@@ -963,6 +991,9 @@ def train(
         dev_scope = "dev_subset" if dev_subset_result is not None else "dev_full"
         print(
             f"epoch={epoch + 1} train_loss={train_epoch_loss:.6f} "
+            f"epoch_train_seconds={epoch_train_seconds:.2f} "
+            f"dev_eval_seconds={dev_eval_seconds:.2f} "
+            f"epoch_seconds={epoch_seconds:.2f} "
             f"selection_scope={dev_scope} "
             f"dev_loss={dev_result['loss']:.6f} "
             f"dev_mer={dev_result['mer']:.6f}"
@@ -975,6 +1006,9 @@ def train(
         history_row: dict[str, Any] = {
             "epoch": epoch + 1,
             "train_epoch_loss": train_epoch_loss,
+            "epoch_train_seconds": epoch_train_seconds,
+            "dev_eval_seconds": dev_eval_seconds,
+            "epoch_seconds": epoch_seconds,
             "ctc_loss_reduction": ctc_loss_reduction,
             "dev_selection_scope": dev_scope,
             "dev_selection_loss": dev_result["loss"],
@@ -1014,6 +1048,9 @@ def train(
             log_row = {
                 "epoch": epoch + 1,
                 "train/epoch_loss": train_epoch_loss,
+                "time/epoch_train_minutes": epoch_train_seconds / 60,
+                "time/dev_eval_minutes": dev_eval_seconds / 60,
+                "time/epoch_minutes": epoch_seconds / 60,
                 "dev/loss": dev_result["loss"],
                 "dev/MER": dev_result["mer"],
                 "dev/MER/CN": dev_result["groups"].get("<CN>", {}).get("mer"),
@@ -1090,12 +1127,13 @@ def train(
         )
 
     if wandb is not None:
-        artifact = wandb.Artifact(
-            f"{config['run_name']}-best",
-            type="model",
-        )
-        artifact.add_dir(str(output_dir / "best"))
-        wandb.log_artifact(artifact)
+        if wandb_config.get("log_model", False):
+            artifact = wandb.Artifact(
+                f"{config['run_name']}-best",
+                type="model",
+            )
+            artifact.add_dir(str(output_dir / "best"))
+            wandb.log_artifact(artifact)
         wandb.finish()
 
     return {
@@ -1114,6 +1152,7 @@ def evaluate_public_test(
     batch_size: int = 8,
     device_selection: str = "auto",
     mixed_precision: str = "bf16",
+    wandb_run_id: str | None = None,
 ) -> dict[str, Any]:
     """Explicitly evaluate the held-out official public test split."""
     checkpoint = Path(checkpoint)
@@ -1159,10 +1198,38 @@ def evaluate_public_test(
         checkpoint, ctc_zero_infinity=True
     ).to(device)
     result = evaluate(model, dataloader, processor, device, mixed_precision=mixed_precision)
+    with (checkpoint.parent / "public_test_metrics.json").open(
+        "w", encoding="utf-8"
+    ) as target:
+        json.dump(result, target, ensure_ascii=False, indent=2)
     print(
         f"public_test_loss={result['loss']:.6f} "
         f"public_test_mer={result['mer']:.6f}"
     )
+    if wandb_run_id is not None:
+        wandb_config = experiment_config.get("wandb", {})
+        import wandb
+
+        run = wandb.init(
+            entity=os.environ.get("WANDB_ENTITY", wandb_config.get("entity")),
+            project=os.environ.get(
+                "WANDB_PROJECT", wandb_config.get("project", "codeswitch-asr")
+            ),
+            id=wandb_run_id,
+            resume="must",
+            mode=os.environ.get("WANDB_MODE"),
+        )
+        test_metrics = {
+            "test/MER": result["mer"],
+            "test/loss": result["loss"],
+            **{
+                f"test/MER/{tag.strip('<>')}": group["mer"]
+                for tag, group in result.get("groups", {}).items()
+                if tag in ("<CN>", "<EN>", "<MIX>") and group.get("mer") is not None
+            },
+        }
+        run.summary.update(test_metrics)
+        run.finish()
     return result
 
 
@@ -1198,6 +1265,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--device", choices=("auto", "cpu", "cuda", "mps"), default="auto"
     )
     evaluate_parser.add_argument("--mixed-precision", choices=("fp32", "fp16", "bf16"), default="bf16")
+    evaluate_parser.add_argument("--wandb-run-id")
     return parser
 
 
@@ -1215,6 +1283,7 @@ def main(argv: list[str] | None = None) -> None:
             batch_size=args.batch_size,
             device_selection=args.device,
             mixed_precision=args.mixed_precision,
+            wandb_run_id=args.wandb_run_id,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return
