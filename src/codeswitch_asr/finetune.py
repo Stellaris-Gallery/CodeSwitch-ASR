@@ -59,14 +59,39 @@ def load_yaml_config(path: str | Path) -> dict[str, Any]:
     return config
 
 
+SUPPORTED_TRAIN_SETS = (["public_train"], ["public_train_noisy"])
+
+
 def validate_train_sets(train_sets: list[str]) -> None:
-    """Reject experiment conditions that this PR does not implement."""
-    unsupported = set(train_sets) - {"public_train"}
-    if unsupported or train_sets != ["public_train"]:
+    """Accept condition A (public_train) and A-noise (public_train_noisy).
+
+    B (public_train_noisy + ours_train) is not implemented yet.
+    """
+    if list(train_sets) not in [list(item) for item in SUPPORTED_TRAIN_SETS]:
         raise ValueError(
-            "This pipeline supports only train_sets: [public_train]; "
-            f"got {train_sets}. Public noise/private-data conditions are not implemented."
+            "This pipeline supports train_sets: [public_train] or [public_train_noisy]; "
+            f"got {train_sets}. The private-data condition (ours_train) is not implemented."
         )
+
+
+def build_train_augmenter(
+    config: dict[str, Any], data_config: dict[str, Any], data_config_path: Path
+):
+    """Return the training-audio Augmenter for A-noise, or None for clean training.
+
+    Relative paths in the data config's ``augment:`` block (e.g. recordings/room_tone/)
+    are resolved against the repository root (the folder that holds configs/).
+    """
+    if "public_train_noisy" not in config["train_sets"]:
+        return None
+    from codeswitch_asr.augment import Augmenter, AugmentSettings
+
+    settings = AugmentSettings.from_config(
+        data_config.get("augment", {}),
+        base_dir=data_config_path.resolve().parent.parent,
+        seed=int(config.get("seed", 0)),
+    )
+    return Augmenter(settings)
 
 
 def validate_ctc_loss_reduction(value: str) -> str:
@@ -627,13 +652,21 @@ def train(
             "base_model": config["base_model"],
             "mixed_precision": config.get("mixed_precision", "bf16"),
             "public_test": "not evaluated unless a separate evaluation command is used",
+            "train_augmentation": (
+                "room tone + reverb (configs/data.yaml augment:)"
+                if "public_train_noisy" in config["train_sets"] else None
+            ),
         }
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return plan
     processor = build_processor(vocab_path, config["base_model"])
     delimiter_policy = str(config.get("ctc_delimiter_policy", "all"))
+    train_augmenter = build_train_augmenter(config, data_config, data_config_path)
+    if train_augmenter is not None:
+        print("train_augmentation=" + json.dumps(train_augmenter.summary(), ensure_ascii=False))
     train_dataset = CSDialogueCTCDataset(
-        train_records, processor, delimiter_policy=delimiter_policy
+        train_records, processor, delimiter_policy=delimiter_policy,
+        augment=train_augmenter,
     )
     dev_dataset = CSDialogueCTCDataset(
         dev_records, processor, allow_oov=True, delimiter_policy=delimiter_policy
@@ -818,6 +851,8 @@ def train(
                 mode=wandb_config.get("mode"),
                 dir=str(output_dir),
             )
+            if train_augmenter is not None:
+                wandb.config.update({"train_augmentation": train_augmenter.summary()})
         except Exception as exc:
             print(f"WARNING: W&B disabled: {exc}")
             wandb = None

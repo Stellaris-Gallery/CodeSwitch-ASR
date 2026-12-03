@@ -119,9 +119,13 @@ def test_experiment_configs_preserve_condition_specific_values(
     assert config["output_dir"] == output_dir
 
 
-@pytest.mark.parametrize(
-    "filename", ["ft_cs_dialogue_noise.yaml", "ft_cs_dialogue_noise_ours.yaml"]
-)
+def test_noise_config_is_accepted():
+    config_path = Path(__file__).parents[1] / "configs" / "ft_cs_dialogue_noise.yaml"
+    config = yaml.safe_load(config_path.read_text())
+    validate_train_sets(config["train_sets"])          # A-noise is implemented
+
+
+@pytest.mark.parametrize("filename", ["ft_cs_dialogue_noise_ours.yaml"])
 def test_unimplemented_experiment_configs_remain_rejected(filename):
     config_path = Path(__file__).parents[1] / "configs" / filename
     config = yaml.safe_load(config_path.read_text())
@@ -201,9 +205,9 @@ def test_cli_accepts_configurable_dev_subset():
 @pytest.mark.parametrize(
     "train_sets",
     [
-        ["public_train_noisy"],
         ["public_train", "public_train_noisy"],
         ["ours_train"],
+        ["public_train_noisy", "ours_train"],
         [],
     ],
 )
