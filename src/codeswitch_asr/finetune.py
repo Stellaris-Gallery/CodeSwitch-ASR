@@ -39,6 +39,14 @@ from codeswitch_asr.evaluate import (
     greedy_ctc_decode_with_stats,
 )
 from codeswitch_asr.normalize import normalize
+from codeswitch_asr.wandb_tracking import (
+    TIMING_SOURCE_LIVE,
+    best_dev_summary,
+    define_metric_axes,
+    public_test_summary,
+    resolve_target,
+    timing_summary,
+)
 
 
 def load_yaml_config(path: str | Path) -> dict[str, Any]:
@@ -530,20 +538,15 @@ def fixed_utterance_diagnostics(
     }
 
 
-def define_wandb_metric_axes(wandb: Any) -> None:
-    wandb.define_metric("train/global_step")
-    wandb.define_metric("train/*", step_metric="train/global_step")
-    wandb.define_metric("epoch")
-    for metric in (
-        "dev/*",
-        "time/*",
-        "train/epoch_loss",
-        "train_subset/*",
-        "dev_subset/*",
-        "ctc/*",
-        "fixed/*",
-    ):
-        wandb.define_metric(metric, step_metric="epoch")
+# Kept under its PR #17 name; the definitions live in wandb_tracking so the backfill
+# script uses exactly the same axes.
+define_wandb_metric_axes = define_metric_axes
+
+
+def _synchronize(device: torch.device) -> None:
+    """Wait for queued CUDA work so perf_counter timing boundaries are real."""
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
 
 
 def train(
@@ -823,27 +826,28 @@ def train(
 
     wandb_config = config.get("wandb", {})
     wandb = None
+    wandb_run = None
     cli_disable = config.get("_disable_wandb", False)
     if wandb_config.get("enabled", True) and not cli_disable:
         try:
             import wandb as wandb_module
             wandb = wandb_module
-            wandb.init(
-                entity=os.environ.get("WANDB_ENTITY", wandb_config.get("entity")),
-                project=os.environ.get(
-                    "WANDB_PROJECT", wandb_config.get("project", "codeswitch-asr")
-                ),
+            target = resolve_target(wandb_config)
+            wandb_run = wandb.init(
+                entity=target["entity"],
+                project=target["project"],
                 name=config["run_name"],
-                group=os.environ.get("WANDB_RUN_GROUP", wandb_config.get("group")),
+                group=target["group"],
                 tags=wandb_config.get("tags"),
                 config=config,
-                mode=os.environ.get("WANDB_MODE", wandb_config.get("mode")),
+                mode=target["mode"],
                 dir=str(output_dir),
             )
-            define_wandb_metric_axes(wandb)
+            define_metric_axes(wandb)
         except Exception as exc:
             print(f"WARNING: W&B disabled: {exc}")
             wandb = None
+            wandb_run = None
 
     start_epoch = 0
     global_step = 0
@@ -872,6 +876,14 @@ def train(
         unfreeze_epoch = int(unfreeze_epoch)
 
     overfit_history: list[dict[str, Any]] = []
+    # For the W&B summary: which epoch produced "best", and per-epoch wall clock of this process.
+    best_epoch: int | None = None
+    if start_epoch > 0 and (output_dir / "best_metrics.json").is_file():
+        with (output_dir / "best_metrics.json").open(encoding="utf-8") as source:
+            best_epoch = json.load(source).get("epoch")
+    timed_epoch_minutes: list[tuple[int, float | None]] = [
+        (epoch_number, None) for epoch_number in range(1, start_epoch + 1)
+    ]
     checkpoint_save_interval = int(config.get("checkpoint_save_interval_epochs", 0))
     stop_training = False
     for epoch in range(start_epoch, scheduled_epochs):
@@ -882,6 +894,8 @@ def train(
                 parameter.requires_grad = True
             model.wav2vec2.feature_encoder.train()
 
+        # Timing boundaries are documented in codeswitch_asr.wandb_tracking.
+        _synchronize(device)
         epoch_start_time = time.perf_counter()
         model.train()
         optimizer.zero_grad(set_to_none=True)
@@ -971,6 +985,7 @@ def train(
                     "train/global_step": global_step,
                 })
 
+        _synchronize(device)
         epoch_train_seconds = time.perf_counter() - epoch_start_time
         dev_eval_start_time = time.perf_counter()
         dev_subset_result = None
@@ -985,8 +1000,8 @@ def train(
                 model, dev_dataloader, processor, device,
                 mixed_precision=mixed_precision,
             )
+        _synchronize(device)
         dev_eval_seconds = time.perf_counter() - dev_eval_start_time
-        epoch_seconds = time.perf_counter() - epoch_start_time
         train_subset_result = None
         if train_subset_dataloader is not None:
             train_subset_result = evaluate(
@@ -1006,7 +1021,6 @@ def train(
             f"epoch={epoch + 1} train_loss={train_epoch_loss:.6f} "
             f"epoch_train_seconds={epoch_train_seconds:.2f} "
             f"dev_eval_seconds={dev_eval_seconds:.2f} "
-            f"epoch_seconds={epoch_seconds:.2f} "
             f"selection_scope={dev_scope} "
             f"dev_loss={dev_result['loss']:.6f} "
             f"dev_mer={dev_result['mer']:.6f}"
@@ -1021,7 +1035,7 @@ def train(
             "train_epoch_loss": train_epoch_loss,
             "epoch_train_seconds": epoch_train_seconds,
             "dev_eval_seconds": dev_eval_seconds,
-            "epoch_seconds": epoch_seconds,
+            # "epoch_seconds" (full epoch incl. checkpoint writes) is added after saving.
             "ctc_loss_reduction": ctc_loss_reduction,
             "dev_selection_scope": dev_scope,
             "dev_selection_loss": dev_result["loss"],
@@ -1054,6 +1068,41 @@ def train(
                 f"dev_subset_loss={dev_subset_result['loss']:.6f} "
                 f"dev_subset_mer={dev_subset_result['mer']:.6f}"
             )
+        if should_replace_best_checkpoint(
+            dev_result["mer"], best_mer, dev_result["loss"], best_loss
+        ):
+            best_mer = dev_result["mer"]
+            best_loss = dev_result["loss"]
+            best_epoch = epoch + 1
+            save_checkpoint(
+                output_dir, "best", model, processor,
+                optimizer, scheduler, epoch, global_step, best_mer, best_loss,
+            )
+            with (output_dir / "best_metrics.json").open("w", encoding="utf-8") as target:
+                json.dump({
+                    "epoch": epoch + 1,
+                    "selection_scope": "dev_subset" if dev_subset_result is not None else "dev_full",
+                    **dev_result,
+                }, target, ensure_ascii=False, indent=2)
+        epoch_number = epoch + 1
+        if should_save_sparse_checkpoint(
+            epoch_number, scheduled_epochs, checkpoint_save_interval
+        ):
+            save_checkpoint(
+                output_dir, f"epoch-{epoch_number}", model, processor,
+                optimizer, scheduler, epoch, global_step, best_mer, best_loss,
+            )
+
+        # Full epoch wall clock ends after this epoch's checkpoint writes, matching the
+        # checkpoint-to-checkpoint interval used for historical (backfilled) timings.
+        _synchronize(device)
+        epoch_seconds = time.perf_counter() - epoch_start_time
+        history_row["epoch_seconds"] = epoch_seconds
+        timed_epoch_minutes.append((epoch + 1, epoch_seconds / 60))
+        print(
+            f"epoch={epoch + 1} epoch_train_seconds={epoch_train_seconds:.2f} "
+            f"dev_eval_seconds={dev_eval_seconds:.2f} epoch_seconds={epoch_seconds:.2f}"
+        )
         overfit_history.append(history_row)
         with (output_dir / "validation_progress.json").open("w", encoding="utf-8") as target:
             json.dump(overfit_history, target, ensure_ascii=False, indent=2)
@@ -1095,30 +1144,6 @@ def train(
                 ]
             wandb.log(log_row)
 
-        if should_replace_best_checkpoint(
-            dev_result["mer"], best_mer, dev_result["loss"], best_loss
-        ):
-            best_mer = dev_result["mer"]
-            best_loss = dev_result["loss"]
-            save_checkpoint(
-                output_dir, "best", model, processor,
-                optimizer, scheduler, epoch, global_step, best_mer, best_loss,
-            )
-            with (output_dir / "best_metrics.json").open("w", encoding="utf-8") as target:
-                json.dump({
-                    "epoch": epoch + 1,
-                    "selection_scope": "dev_subset" if dev_subset_result is not None else "dev_full",
-                    **dev_result,
-                }, target, ensure_ascii=False, indent=2)
-        epoch_number = epoch + 1
-        if should_save_sparse_checkpoint(
-            epoch_number, scheduled_epochs, checkpoint_save_interval
-        ):
-            save_checkpoint(
-                output_dir, f"epoch-{epoch_number}", model, processor,
-                optimizer, scheduler, epoch, global_step, best_mer, best_loss,
-            )
-
     final_full_dev_result = None
     best_path = output_dir / "best"
     skip_full_dev = bool(config.get("skip_full_dev_evaluation", False))
@@ -1140,6 +1165,14 @@ def train(
         )
 
     if wandb is not None:
+        # Same summary keys as scripts/wandb_backfill_run.py, so A / A-noise / B line up.
+        # Epochs before a --resume-from-checkpoint were not timed by this process, so the
+        # total is then labelled partial instead of being presented as complete.
+        run_summary = best_dev_summary(best_epoch, final_full_dev_result)
+        timing, _ = timing_summary(timed_epoch_minutes, source=TIMING_SOURCE_LIVE)
+        run_summary.update(timing)
+        if wandb_run is not None:
+            wandb_run.summary.update(run_summary)
         if wandb_config.get("log_model", False):
             artifact = wandb.Artifact(
                 f"{config['run_name']}-best",
@@ -1166,12 +1199,42 @@ def evaluate_public_test(
     device_selection: str = "auto",
     mixed_precision: str = "bf16",
     wandb_run_id: str | None = None,
+    wandb_entity: str | None = None,
+    wandb_project: str | None = None,
+    output_dir: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Explicitly evaluate the held-out official public test split."""
+    """Explicitly evaluate the held-out official public test split.
+
+    The result is always written to ``public_test_metrics.json`` in ``output_dir`` (default: the
+    checkpoint's parent, i.e. the training run folder for ``<run>/best``). Nothing is written
+    inside the checkpoint folder itself. With ``wandb_run_id`` the existing W&B run is resumed
+    with ``resume="must"`` (never created) and only its ``test/*`` summary keys are updated; no
+    history rows are logged. Without it W&B is not touched.
+    """
     checkpoint = Path(checkpoint)
     if not checkpoint.is_dir():
         raise ValueError(f"Checkpoint directory not found: {checkpoint}")
+    metrics_dir = Path(output_dir) if output_dir is not None else checkpoint.parent
+    if metrics_dir.resolve() == checkpoint.resolve():
+        raise ValueError(
+            "Refusing to write public_test_metrics.json inside the checkpoint folder; "
+            "choose another --output-dir"
+        )
     experiment_config = load_yaml_config(config_path)
+    wandb_target = None
+    if wandb_run_id is not None:
+        # Resolve and validate before the (long) evaluation so a bad target fails fast.
+        wandb_target = resolve_target(
+            experiment_config.get("wandb", {}),
+            entity=wandb_entity,
+            project=wandb_project,
+        )
+        if wandb_target["mode"] in ("offline", "disabled"):
+            raise ValueError(
+                f"--wandb-run-id needs online W&B, but WANDB_MODE/config mode is "
+                f"{wandb_target['mode']!r}; an offline or disabled resume would silently "
+                "drop the Public Test summary"
+            )
     base_model = experiment_config["base_model"]
     data_config = experiment_config
     with Path(data_config["data_config"]).open(encoding="utf-8") as source:
@@ -1211,37 +1274,25 @@ def evaluate_public_test(
         checkpoint, ctc_zero_infinity=True
     ).to(device)
     result = evaluate(model, dataloader, processor, device, mixed_precision=mixed_precision)
-    with (checkpoint.parent / "public_test_metrics.json").open(
-        "w", encoding="utf-8"
-    ) as target:
+    metrics_dir.mkdir(parents=True, exist_ok=True)
+    metrics_path = metrics_dir / "public_test_metrics.json"
+    with metrics_path.open("w", encoding="utf-8") as target:
         json.dump(result, target, ensure_ascii=False, indent=2)
     print(
         f"public_test_loss={result['loss']:.6f} "
-        f"public_test_mer={result['mer']:.6f}"
+        f"public_test_mer={result['mer']:.6f} -> {metrics_path}"
     )
-    if wandb_run_id is not None:
-        wandb_config = experiment_config.get("wandb", {})
+    if wandb_target is not None:
         import wandb
 
         run = wandb.init(
-            entity=os.environ.get("WANDB_ENTITY", wandb_config.get("entity")),
-            project=os.environ.get(
-                "WANDB_PROJECT", wandb_config.get("project", "codeswitch-asr")
-            ),
+            entity=wandb_target["entity"],
+            project=wandb_target["project"],
             id=wandb_run_id,
             resume="must",
-            mode=os.environ.get("WANDB_MODE"),
+            mode=wandb_target["mode"],
         )
-        test_metrics = {
-            "test/MER": result["mer"],
-            "test/loss": result["loss"],
-            **{
-                f"test/MER/{tag.strip('<>')}": group["mer"]
-                for tag, group in result.get("groups", {}).items()
-                if tag in ("<CN>", "<EN>", "<MIX>") and group.get("mer") is not None
-            },
-        }
-        run.summary.update(test_metrics)
+        run.summary.update(public_test_summary(result))
         run.finish()
     return result
 
@@ -1494,15 +1545,48 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate_parser.add_argument(
         "--output-dir", type=Path,
-        help="where --manifest writes metrics.json and predictions.csv",
+        help="where --manifest writes metrics.json and predictions.csv; with --split "
+             "public_test, where public_test_metrics.json goes (default: checkpoint's parent)",
     )
     evaluate_parser.add_argument("--batch-size", type=int, default=8)
     evaluate_parser.add_argument(
         "--device", choices=("auto", "cpu", "cuda", "mps"), default="auto"
     )
     evaluate_parser.add_argument("--mixed-precision", choices=("fp32", "fp16", "bf16"), default="bf16")
-    evaluate_parser.add_argument("--wandb-run-id")
+    evaluate_parser.add_argument(
+        "--wandb-run-id",
+        help="--split public_test only: add test/* summary keys to this EXISTING W&B run "
+             "(resume='must'; never creates a run)",
+    )
+    evaluate_parser.add_argument(
+        "--wandb-entity",
+        help="entity of --wandb-run-id (default: WANDB_ENTITY, config, then codeswitch-asr)",
+    )
+    evaluate_parser.add_argument(
+        "--wandb-project",
+        help="project of --wandb-run-id (default: WANDB_PROJECT, config, then codeswitch-asr)",
+    )
     return parser
+
+
+def validate_evaluate_args(args: argparse.Namespace) -> None:
+    """Reject option combinations that would otherwise be silently ignored."""
+    if args.manifest is not None:
+        if args.wandb_run_id:
+            raise SystemExit(
+                "--wandb-run-id cannot be used with --manifest: W&B upload is only "
+                "implemented for --split public_test (manifest results stay local)"
+            )
+        if args.dataset_root is not None:
+            raise SystemExit(
+                "--dataset-root cannot be used with --manifest: manifest evaluation uses "
+                "the processor saved in the checkpoint and audio paths from the manifest"
+            )
+    else:
+        if args.audio_root is not None:
+            raise SystemExit("--audio-root can only be used with --manifest")
+    if (args.wandb_entity or args.wandb_project) and not args.wandb_run_id:
+        raise SystemExit("--wandb-entity/--wandb-project require --wandb-run-id")
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -1511,8 +1595,8 @@ def main(argv: list[str] | None = None) -> None:
         argv = ["train", *argv]
 
     args = build_parser().parse_args(argv)
-    if args.command == "evaluate" and args.manifest is not None and args.wandb_run_id:
-        raise SystemExit("--wandb-run-id cannot be used with --manifest")
+    if args.command == "evaluate":
+        validate_evaluate_args(args)
     if args.command == "evaluate" and args.manifest is not None:
         result = evaluate_manifest(
             args.checkpoint,
@@ -1538,6 +1622,9 @@ def main(argv: list[str] | None = None) -> None:
             device_selection=args.device,
             mixed_precision=args.mixed_precision,
             wandb_run_id=args.wandb_run_id,
+            wandb_entity=args.wandb_entity,
+            wandb_project=args.wandb_project,
+            output_dir=args.output_dir,
         )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return

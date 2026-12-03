@@ -58,7 +58,8 @@ def test_wandb_metric_axes_separate_steps_from_epochs():
 
     assert definitions == [
         ("train/global_step", {}),
-        ("train/*", {"step_metric": "train/global_step"}),
+        ("train/loss", {"step_metric": "train/global_step"}),
+        ("train/lr", {"step_metric": "train/global_step"}),
         ("epoch", {}),
         ("dev/*", {"step_metric": "epoch"}),
         ("time/*", {"step_metric": "epoch"}),
