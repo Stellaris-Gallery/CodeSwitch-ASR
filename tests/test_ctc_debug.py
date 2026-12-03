@@ -259,3 +259,85 @@ def test_long_overfit_config_runs_with_head_lr_and_delimiter_policy(fixture, tmp
                                 device_selection="cpu")
     assert result["global_step"] == 2
     assert result["final_full_dev"] is None  # skip_full_dev_evaluation
+
+
+def test_train_wandb_timing_axes_and_summary_with_mocked_wandb(fixture, tmp_path, monkeypatch):
+    """Real train() on the synthetic fixture with a recording fake W&B module."""
+    import sys
+
+    events = {"init": None, "defined": [], "logged": [], "artifacts": 0}
+
+    class Run:
+        def __init__(self):
+            self.summary = {}
+
+    class FakeWandb:
+        run = None
+
+        @staticmethod
+        def init(**kwargs):
+            events["init"] = kwargs
+            FakeWandb.run = Run()
+            return FakeWandb.run
+
+        @staticmethod
+        def define_metric(name, **kwargs):
+            events["defined"].append((name, kwargs.get("step_metric")))
+
+        @staticmethod
+        def log(row):
+            events["logged"].append(dict(row))
+
+        @staticmethod
+        def Artifact(*args, **kwargs):
+            events["artifacts"] += 1
+            raise AssertionError("log_model is false: no artifact")
+
+        @staticmethod
+        def finish():
+            events["finished"] = True
+
+    monkeypatch.setitem(sys.modules, "wandb", FakeWandb)
+    monkeypatch.setenv("WANDB_RUN_GROUP", "env-group")
+    monkeypatch.setenv("WANDB_MODE", "disabled")
+    monkeypatch.delenv("WANDB_ENTITY", raising=False)
+    monkeypatch.delenv("WANDB_PROJECT", raising=False)
+    config = _config(fixture, "ft_cs_dialogue_overfit.yaml", tmp_path, epochs=2,
+                     dev_subset_samples=2, checkpoint_save_interval_epochs=1,
+                     _disable_wandb=False,
+                     wandb={"entity": "codeswitch-asr", "project": "codeswitch-asr",
+                            "group": "condition-comparison", "tags": ["A"], "enabled": True,
+                            "mode": "online", "log_model": False})
+    with synthetic_split_counts(fixture["root"]):
+        result = finetune.train(config, dataset_root=fixture["root"],
+                                max_train_samples=4, device_selection="cpu")
+
+    init = events["init"]
+    assert (init["entity"], init["project"], init["tags"]) == ("codeswitch-asr", "codeswitch-asr", ["A"])
+    assert init["group"] == "env-group" and init["mode"] == "disabled"  # env overrides YAML
+    assert ("train/loss", "train/global_step") in events["defined"]
+    assert ("train/epoch_loss", "epoch") in events["defined"]
+
+    epoch_rows = [row for row in events["logged"] if "epoch" in row]
+    step_rows = [row for row in events["logged"] if "train/global_step" in row]
+    assert [row["epoch"] for row in epoch_rows] == [1, 2]
+    assert step_rows and all("epoch" not in row for row in step_rows)
+
+    history = json.loads(
+        (Path(result["output_dir"]) / "validation_progress.json").read_text(encoding="utf-8"))
+    for row, logged in zip(history, epoch_rows):
+        # full epoch (incl. checkpoint writes) >= training loop + model-selection Dev eval
+        assert row["epoch_seconds"] >= row["epoch_train_seconds"] + row["dev_eval_seconds"]
+        assert logged["time/epoch_minutes"] == pytest.approx(row["epoch_seconds"] / 60)
+        assert logged["time/epoch_train_minutes"] == pytest.approx(row["epoch_train_seconds"] / 60)
+        assert logged["time/dev_eval_minutes"] == pytest.approx(row["dev_eval_seconds"] / 60)
+
+    summary = FakeWandb.run.summary
+    best = json.loads((Path(result["output_dir"]) / "best_metrics.json").read_text())
+    assert summary["best/epoch"] == best["epoch"]
+    assert summary["best/dev_MER"] == result["final_full_dev"]["mer"]
+    assert summary["time/timing_source"] == "perf_counter"
+    assert summary["time/total_minutes"] == pytest.approx(
+        sum(row["epoch_seconds"] for row in history) / 60)
+    assert "time/partial_total_minutes" not in summary
+    assert events["artifacts"] == 0 and events["finished"]

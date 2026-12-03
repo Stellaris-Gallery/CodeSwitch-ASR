@@ -86,6 +86,195 @@ uv run python -m codeswitch_asr.finetune evaluate `
   --device cuda
 ```
 
+## W&B tracking and timing
+
+### Setup
+
+Authenticate on the workstation with `wandb login` (or the W&B-supported `WANDB_API_KEY`
+environment variable; never put credentials in YAML, source, or commits). Comparison runs
+live in entity `codeswitch-asr`, project `codeswitch-asr`, group `condition-comparison`.
+`WANDB_ENTITY`, `WANDB_PROJECT`, `WANDB_RUN_GROUP` and `WANDB_MODE` override the YAML
+(precedence: CLI flag > environment > YAML > these defaults). `WANDB_MODE=offline` logs
+locally; `wandb.enabled: false` or `--disable-wandb` turns tracking off. Model-checkpoint
+artifacts are uploaded only when `wandb.log_model: true` (default `false`). Recordings,
+transcripts and prediction CSVs are never uploaded; manifest evaluation (`--manifest`) stays
+local and rejects `--wandb-run-id`.
+
+`configs/ft_cs_dialogue.yaml`, `ft_cs_dialogue_noise.yaml` and `ft_cs_dialogue_noise_ours.yaml`
+carry the tags `A`, `A-noise` and `B`. **A-noise and B must wait** until the noise-augmentation
+and private-data pipelines are integrated and smoke-tested (the training CLI still rejects
+their training sets). The reported Condition A result comes from
+`configs/ft_cs_dialogue_validated.yaml`, which is unchanged.
+
+### Condition A is already in W&B — do not retrain or re-upload it
+
+Condition A was trained with W&B disabled and later backfilled as run `A_clean`, ID
+`2mwhcmeh`. **Keep that run.** Do not create a second backfill. Its metadata is aligned with
+A-noise/B in place.
+
+**State of A_clean (2026-12-03, after two validation rounds):**
+- Group `condition-comparison`, tag `A` and all five new `time/*` summary keys persisted.
+  The summary additions appeared only some time after the Public API write: a propagation
+  delay of more than about 2 minutes.
+- The stale `time/total_minutes` (115.1, written by the first backfill as if it were a complete
+  total) could **not** be removed. Neither path removed it:
+  - the Public API: the full summary was sent without the key, in the same write whose
+    additions did persist;
+  - SDK resume: an explicit removal record, which the SDK serializes correctly (checked offline).
+- The key was never logged as history. Most likely the backend (`api.forge.coreweave.com`)
+  merges summary writes and ignores removals. This is inferred from these observations, not
+  confirmed by W&B.
+- The documented fallback is `--stale-key-policy deprecate`. It keeps `time/total_minutes`
+  and adds `time/total_minutes_status`, a fixed "LEGACY, DO NOT USE … use
+  `time/partial_total_minutes`" note. The script prints a `LIMITATION` line on every run
+  instead of reporting the key as deleted. It only adds a key, so `test/*`, `ours_test/*`
+  and all other metrics are untouched.
+- Every live write needs a fresh read-only preview and Charlie's explicit approval.
+- W&B UI and history checks are still pending.
+
+```powershell
+# 1) fully local: prints the planned history/summary, never imports or contacts W&B
+uv run python scripts/wandb_backfill_run.py `
+  --run-id 2mwhcmeh --name A_clean `
+  --run-dir checkpoints/ft_cs_dialogue_validated `
+  --test-json checkpoints/A_clean_public_test_metrics.json --dry-run `
+  --stale-key-policy deprecate
+# 2) read-only preview: reads the existing run and prints the exact diff, writes nothing
+uv run python scripts/wandb_backfill_run.py `
+  --run-id 2mwhcmeh --name A_clean `
+  --run-dir checkpoints/ft_cs_dialogue_validated `
+  --test-json checkpoints/A_clean_public_test_metrics.json --stale-key-policy deprecate
+# 3) only after the preview is approved: apply, then verify with fresh reads
+uv run python scripts/wandb_backfill_run.py `
+  --run-id 2mwhcmeh --name A_clean `
+  --run-dir checkpoints/ft_cs_dialogue_validated `
+  --test-json checkpoints/A_clean_public_test_metrics.json --stale-key-policy deprecate --yes
+echo "exit code: $LASTEXITCODE"   # 0 = everything verified; 2 = partial update
+# 4) independent check in a NEW process: must print "Existing run already matches"
+#    plus the LIMITATION line for time/total_minutes
+uv run python scripts/wandb_backfill_run.py `
+  --run-id 2mwhcmeh --name A_clean `
+  --run-dir checkpoints/ft_cs_dialogue_validated `
+  --test-json checkpoints/A_clean_public_test_metrics.json --stale-key-policy deprecate
+```
+
+How `--yes` writes:
+- **Never creates a run, never appends history.** It aborts if the run does not exist or is
+  not named `A_clean`.
+- **Two separate writes**, because W&B has no atomic update of run fields plus summary, and
+  only outstanding differences are written:
+  1. group/tags through the Public API (`run.update()`; tags are only added);
+  2. summary keys through `--summary-method api` (default; Public API upsert, whose additions
+     did persist after a delay) or `--summary-method resume` (SDK
+     `wandb.init(id="2mwhcmeh", resume="must")`, which fails instead of creating a run; it makes
+     no `log()` call, with stats, console, code and git capture off).
+- **Side effect of `resume`:** the run's state goes back to running and then finished, and W&B
+  runtime bookkeeping keys may change.
+- **Removing keys:** removal of summary keys did not persist with either method (see above), so
+  use `--stale-key-policy deprecate` for stale keys.
+
+Verification and failure reporting:
+- **Fresh reads.** After each write, the script re-reads the run with a new `wandb.Api()`;
+  `Api.run()` caches Run objects, and that cache caused the earlier false confirmation.
+- **Polling.** It polls up to `--verify-timeout` (default 600 s) and prints every
+  observation. "persisted after N s" means a backend delay; "NOT persisted" at the timeout means
+  the change is not visible yet. Check it with a read-only preview later before writing
+  again.
+- **Exit status.** Any partial result is printed as `PARTIAL UPDATE` and the script exits
+  with status 2.
+
+**Limitation:** W&B cannot rewrite history that was already logged. A_clean's existing
+`time/epoch_minutes` curve stays as uploaded; its meaning is recorded in the summary key
+`time/timing_source = checkpoint_mtime_interval`.
+
+Without `--run-id` the script creates a new run instead; it refuses when a run with the same
+`--name` already exists in the project. That mode is only for runs that were never uploaded.
+
+### Metric axes and keys (identical for A, A-noise and B)
+
+- Step-level (`train/loss`, `train/lr`) use `train/global_step`. They are listed by exact
+  name, not as `train/*`, because `train/epoch_loss` shares the prefix but is epoch-level.
+- Epoch-level (`dev/*`, `time/*`, `train/epoch_loss`, `train_subset/*`, `dev_subset/*`,
+  `ctc/*`, `fixed/*`) use `epoch`.
+- Summary: `best/epoch`, `best/dev_MER`, `best_dev/MER/{CN,EN,MIX}` (full Dev of the
+  selected checkpoint); `test/MER`, `test/loss`, `test/MER/{CN,EN,MIX}` (Public Test);
+  `time/timing_source`, `time/total_minutes` *or* `time/partial_total_minutes`,
+  `time/timed_epochs`, `time/untimed_epochs`, `time/mean_timed_epoch_minutes`.
+- Values are logged at full precision (no rounding of MER/loss).
+
+### Timing definitions
+
+New runs record three durations per epoch (`validation_progress.json` in seconds, W&B in
+minutes), measured with `time.perf_counter()` and a CUDA synchronize at each boundary:
+
+| Key | Starts | Ends | Includes |
+|---|---|---|---|
+| `epoch_train_seconds` / `time/epoch_train_minutes` | top of the epoch's training loop | last optimizer step | forward/backward/optimizer, per-step CTC & gradient diagnostics |
+| `dev_eval_seconds` / `time/dev_eval_minutes` | after training | after model-selection Dev evaluation | full Dev, or the Dev subset when configured |
+| `epoch_seconds` / `time/epoch_minutes` | top of the epoch's training loop | after this epoch's checkpoint writes | everything above + train-subset/fixed-utterance diagnostics + `best`/`epoch-N` checkpoint writes |
+
+- **Which key to read:** pure training time is `time/epoch_train_minutes`;
+  `time/epoch_minutes` is total epoch wall clock.
+- **Outside every epoch:** the final full-Dev evaluation of the best checkpoint, model loading
+  and data setup.
+- **After `--resume-from-checkpoint`:** the new process did not time the earlier epochs, so
+  the total is labelled partial.
+
+**Historical Condition A timing is a different measurement and only approximately comparable.**
+It was reconstructed from the modification times of consecutive `epoch-N/training_state.pt`
+files:
+- **What it includes:** Dev evaluation, diagnostics and checkpoint overhead, like
+  `time/epoch_minutes`.
+- **What it also contains** that live `perf_counter` timing leaves out: writing
+  `validation_progress.json`, console output, the gap between one epoch's save and the next
+  epoch's start, and file-system timestamp granularity.
+- **What it cannot give:** a split into training and Dev time.
+- **Zero or negative intervals:** these come from reordered timestamps. They are marked
+  unavailable together with the intervals that share their endpoints, and a warning is printed.
+
+Values recorded by the workstation run (2026-12-03, Issue #16 lists them rounded to 0.1):
+
+| Epoch | Checkpoint-to-checkpoint minutes |
+|---|---:|
+| 1 | unavailable (no previous checkpoint) |
+| 2 | 28.73 |
+| 3 | 28.93 |
+| 4 | 29.11 |
+| 5 | 28.37 |
+
+- **Mean over the four timed epochs:** 28.785 min.
+- **115.14 min is a partial total** for epochs 2–5 only, not the total training time. Epoch 1
+  is not estimated.
+- **Missing keys:** `time/epoch_train_minutes` and `time/dev_eval_minutes` do not exist for A.
+- **Comparing with A-noise/B:** use `time/epoch_minutes` only, and treat A's values as
+  approximate.
+
+### Public Test metrics
+
+`finetune evaluate --split public_test` always writes `public_test_metrics.json` to the
+checkpoint's parent (the run folder, e.g. `checkpoints/ft_cs_dialogue_validated/`), or to
+`--output-dir` when given; it never writes inside the checkpoint folder. Use `--output-dir`
+when evaluating a copy such as `checkpoints/A_clean_best_FROZEN`, whose parent is the shared
+`checkpoints/` folder. Dev evaluation never writes this file.
+
+With `--wandb-run-id ID` the existing run is resumed with `resume="must"` (never created) and
+only its `test/*` summary keys are updated; no history rows are logged. Entity/project come
+from `--wandb-entity`/`--wandb-project`, then the environment, then the YAML, then
+`codeswitch-asr` (the validated A config has no entity, so the default matters). Offline or
+disabled W&B mode is rejected up front instead of silently dropping the upload. For A-noise or
+B, after training:
+
+```powershell
+uv run python -m codeswitch_asr.finetune evaluate `
+  --checkpoint "checkpoints\ft_cs_dialogue_noise\best" `
+  --config configs/ft_cs_dialogue_noise.yaml `
+  --dataset-root "$env:CS_DIALOGUE_ROOT" `
+  --split public_test --device cuda --wandb-run-id RUN_ID
+```
+
+Condition A's Public Test result is already in `checkpoints/A_clean_public_test_metrics.json`
+and is applied through the backfill update above; it does not need to be re-evaluated.
+
 The 50-sample run records fixed-subset train loss/MER and the configured dev
 subset loss/MER in `validation_progress.json`. When a dev subset is configured,
 intermediate model selection uses that subset (`selection_scope: dev_subset`);

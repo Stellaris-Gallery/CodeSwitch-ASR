@@ -73,6 +73,16 @@ def test_cli_requires_split_or_manifest():
         build_parser().parse_args(["evaluate", "--checkpoint", "x"])
 
 
+def test_cli_rejects_wandb_run_id_with_manifest(monkeypatch):
+    from codeswitch_asr import finetune
+
+    with pytest.raises(SystemExit, match="cannot be used with --manifest"):
+        finetune.main([
+            "evaluate", "--checkpoint", "x", "--manifest", "m.csv",
+            "--wandb-run-id", "existing-run",
+        ])
+
+
 # ---- manifest reading -------------------------------------------------------------------
 
 def test_load_manifest_resolves_paths_and_skips_tag_only_rows(tmp_path):
