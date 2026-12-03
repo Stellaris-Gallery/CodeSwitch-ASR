@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import os
 import random
@@ -17,6 +18,7 @@ import yaml
 from torch.utils.data import DataLoader
 from transformers import (
     Wav2Vec2ForCTC,
+    Wav2Vec2Processor,
     get_cosine_schedule_with_warmup,
     get_constant_schedule,
     get_constant_schedule_with_warmup,
@@ -24,9 +26,11 @@ from transformers import (
 )
 
 from codeswitch_asr.data import (
+    ASRRecord,
     CSDialogueCTCDataset,
     CTCDataCollator,
     build_processor,
+    ctc_text_from_transcript,
     load_official_eval_split,
     load_train_manifest,
 )
@@ -34,6 +38,7 @@ from codeswitch_asr.evaluate import (
     compute_mer_by_group,
     greedy_ctc_decode_with_stats,
 )
+from codeswitch_asr.normalize import normalize
 
 
 def load_yaml_config(path: str | Path) -> dict[str, Any]:
@@ -230,8 +235,12 @@ def evaluate(
     device: torch.device,
     *,
     mixed_precision: str = "fp32",
+    return_predictions: bool = False,
 ) -> dict[str, Any]:
     """Evaluate CTC loss and corpus-level MER on a single official split.
+
+    With ``return_predictions=True`` the result also holds ``references`` and
+    ``hypotheses`` (raw text, dataloader order) for per-utterance analysis.
 
     ``loss`` is the mean over utterances of (utterance NLL / target length),
     i.e. Hugging Face's ``mean`` reduction, regardless of the reduction used for
@@ -302,7 +311,7 @@ def evaluate(
     mer = compute_mer_by_group(refs, hyps, groups) if groups else compute_mer_by_group(
         refs, hyps, ["ALL"] * len(refs)
     )
-    return {
+    result = {
         "loss": per_token_sum / max(sample_count, 1),
         "loss_per_utterance": per_utterance_sum / max(sample_count, 1),
         "ctc_infeasible_count": infeasible_count,
@@ -311,6 +320,10 @@ def evaluate(
         "unknown_token_count": unknown_token_count,
         "unknown_utterance_count": unknown_utterance_count,
     }
+    if return_predictions:
+        result["references"] = refs
+        result["hypotheses"] = hyps
+    return result
 
 
 def _batch_metadata(dataset, indices: list[int]) -> dict[str, list[str]]:
@@ -1233,6 +1246,217 @@ def evaluate_public_test(
     return result
 
 
+# ---------------------------------------------------------------------------
+# Evaluation on a manifest CSV (our ESP32 recordings, or any held-out set)
+# ---------------------------------------------------------------------------
+
+MANIFEST_REQUIRED_COLUMNS = ("id", "audio_path", "text", "TAG")
+MANIFEST_FLAG_COLUMNS = ("has_name", "has_overlap")
+_ALLOWED_TAGS = ("<CN>", "<EN>", "<MIX>")
+
+
+def load_manifest_records(
+    manifest: str | Path, *, audio_root: str | Path | None = None
+) -> tuple[list[ASRRecord], list[dict[str, str]], int]:
+    """Read an ``id,audio_path,text,TAG,speaker,split,duration`` manifest.
+
+    This is the CS-Dialogue export format, which ``scripts/prepare_ours.py`` also writes
+    (plus extra columns such as ``has_name`` / ``has_overlap``, kept in the returned rows).
+    ``audio_path`` is relative to ``audio_root`` (default: the manifest's folder).
+    Rows whose reference has no MER tokens after normalization (e.g. only ``<laugh>``)
+    are skipped and counted, because MER is undefined for them.
+
+    Returns (records, raw rows aligned with records, number of skipped rows).
+    """
+    manifest = Path(manifest)
+    root = Path(audio_root) if audio_root is not None else manifest.parent
+    records: list[ASRRecord] = []
+    rows: list[dict[str, str]] = []
+    skipped = 0
+    seen: set[str] = set()
+    with manifest.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source)
+        missing = set(MANIFEST_REQUIRED_COLUMNS) - set(reader.fieldnames or [])
+        if missing:
+            raise ValueError(f"{manifest}: missing columns {sorted(missing)}")
+        for row in reader:
+            key = row["id"]
+            if key in seen:
+                raise ValueError(f"{manifest}: duplicate id {key}")
+            seen.add(key)
+            if row["TAG"] not in _ALLOWED_TAGS:
+                raise ValueError(f"{manifest}: unexpected TAG {row['TAG']!r} for {key}")
+            ctc_text = ctc_text_from_transcript(row["text"])
+            if not ctc_text:
+                skipped += 1
+                continue
+            records.append(ASRRecord(
+                id=key,
+                audio_path=root / row["audio_path"],
+                text=row["text"],
+                tag=row["TAG"],
+                speaker=row.get("speaker") or "",
+                split=row.get("split") or "test",
+                duration=float(row.get("duration") or 0.0),
+                ctc_text=ctc_text,
+            ))
+            rows.append(row)
+    if not records:
+        raise ValueError(f"{manifest}: no utterances with scorable references")
+    return records, rows, skipped
+
+
+def _is_flagged(row: dict[str, str]) -> bool:
+    return any(
+        str(row.get(column, "0")).strip().lower() in ("1", "true", "yes")
+        for column in MANIFEST_FLAG_COLUMNS
+    )
+
+
+def manifest_subset_mers(
+    references: list[str], hypotheses: list[str], rows: list[dict[str, str]]
+) -> dict[str, Any]:
+    """MER on the utterances WITHOUT has_name / has_overlap flags, per TAG.
+
+    In our recordings a participant's name is replaced by ``<name>`` in the reference
+    but is still audible, so a correct transcription of it counts as an insertion;
+    overlapped speech is only partly transcribed. This subset removes both effects.
+    Returns {} when the manifest has no flag columns.
+    """
+    if not rows or not any(column in rows[0] for column in MANIFEST_FLAG_COLUMNS):
+        return {}
+    keep = [index for index, row in enumerate(rows) if not _is_flagged(row)]
+    result: dict[str, Any] = {
+        "unflagged_utterances": len(keep),
+        "flagged_utterances": len(rows) - len(keep),
+    }
+    if keep:
+        result["unflagged"] = compute_mer_by_group(
+            [references[i] for i in keep],
+            [hypotheses[i] for i in keep],
+            [rows[i]["TAG"] for i in keep],
+        )
+    return result
+
+
+def reference_oov_stats(records: list[ASRRecord], vocab: dict[str, int]) -> dict[str, Any]:
+    """How many reference characters the CTC vocabulary cannot produce at all."""
+    counts: dict[str, int] = {}
+    for record in records:
+        for char in record.ctc_text:
+            if char != "|":
+                counts[char] = counts.get(char, 0) + 1
+    oov = {char: n for char, n in counts.items() if char not in vocab}
+    total = sum(counts.values())
+    return {
+        "reference_chars": total,
+        "oov_chars": sum(oov.values()),
+        "oov_rate": sum(oov.values()) / total if total else 0.0,
+        "oov_types": len(oov),
+        "most_common_oov": sorted(oov.items(), key=lambda item: -item[1])[:20],
+    }
+
+
+def evaluate_manifest(
+    checkpoint: str | Path,
+    manifest: str | Path,
+    *,
+    audio_root: str | Path | None = None,
+    config_path: str | Path | None = None,
+    batch_size: int = 8,
+    device_selection: str = "auto",
+    mixed_precision: str = "bf16",
+    output_dir: str | Path | None = None,
+) -> dict[str, Any]:
+    """Evaluate a fine-tuned checkpoint on any manifest CSV, e.g. our ESP32 test set.
+
+    Uses the processor saved inside the checkpoint, so CS_DIALOGUE_ROOT is not needed.
+    Writes ``metrics.json`` (overall / per-TAG / unflagged-subset MER, OOV stats) and
+    ``predictions.csv`` (one row per utterance) to ``output_dir``
+    (default: outputs/eval/<run>_<checkpoint>__<manifest stem>/).
+    """
+    checkpoint = Path(checkpoint)
+    manifest = Path(manifest)
+    if not checkpoint.is_dir():
+        raise ValueError(f"Checkpoint directory not found: {checkpoint}")
+    processor = Wav2Vec2Processor.from_pretrained(checkpoint)
+    tokenizer = processor.tokenizer
+    if tokenizer.pad_token != "<blank>" or tokenizer.word_delimiter_token != "|":
+        raise ValueError(
+            f"{checkpoint}: processor is not the project's CTC processor "
+            f"(pad={tokenizer.pad_token!r}, delimiter={tokenizer.word_delimiter_token!r})"
+        )
+    delimiter_policy = "all"
+    if config_path is not None:
+        with Path(config_path).open(encoding="utf-8") as source:
+            delimiter_policy = str((yaml.safe_load(source) or {}).get("ctc_delimiter_policy", "all"))
+
+    records, rows, skipped = load_manifest_records(manifest, audio_root=audio_root)
+    missing_audio = [str(record.audio_path) for record in records if not record.audio_path.is_file()]
+    if missing_audio:
+        raise FileNotFoundError(
+            f"{len(missing_audio)} audio files listed in {manifest} are missing, "
+            f"e.g. {missing_audio[0]}"
+        )
+    dataset = CSDialogueCTCDataset(
+        records, processor, allow_oov=True, delimiter_policy=delimiter_policy
+    )
+    collator = CTCDataCollator(processor)
+    tag_by_id = {record.id: record.tag for record in records}
+
+    def manifest_collate(features):
+        batch = collator(features)
+        batch["_texts"] = [item["text"] for item in features]
+        batch["_tags"] = [tag_by_id[item["id"]] for item in features]
+        return batch
+
+    device = get_device(device_selection)
+    dataloader = DataLoader(
+        dataset, batch_size=batch_size, shuffle=False, num_workers=0,
+        collate_fn=manifest_collate, pin_memory=device.type == "cuda",
+    )
+    model = Wav2Vec2ForCTC.from_pretrained(checkpoint, ctc_zero_infinity=True).to(device)
+    result = evaluate(
+        model, dataloader, processor, device,
+        mixed_precision=mixed_precision, return_predictions=True,
+    )
+    references = result.pop("references")
+    hypotheses = result.pop("hypotheses")
+    result.update({
+        "checkpoint": str(checkpoint),
+        "manifest": str(manifest),
+        "n_utterances": len(records),
+        "skipped_empty_references": skipped,
+        "subsets": manifest_subset_mers(references, hypotheses, rows),
+        "reference_oov": reference_oov_stats(records, tokenizer.get_vocab()),
+    })
+
+    if output_dir is None:
+        output_dir = (
+            Path("outputs") / "eval"
+            / f"{checkpoint.parent.name}_{checkpoint.name}__{manifest.stem}"
+        )
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    with (output_dir / "metrics.json").open("w", encoding="utf-8") as target:
+        json.dump(result, target, ensure_ascii=False, indent=2)
+    with (output_dir / "predictions.csv").open("w", encoding="utf-8", newline="") as target:
+        writer = csv.writer(target)
+        writer.writerow([
+            "id", "TAG", "has_name", "has_overlap", "duration",
+            "reference", "hypothesis", "reference_normalized", "hypothesis_normalized",
+        ])
+        for record, row, reference, hypothesis in zip(records, rows, references, hypotheses):
+            writer.writerow([
+                record.id, record.tag, row.get("has_name", ""), row.get("has_overlap", ""),
+                f"{record.duration:.3f}", reference, hypothesis,
+                normalize(reference), normalize(hypothesis),
+            ])
+    result["output_dir"] = str(output_dir)
+    print(f"manifest_mer={result['mer']:.6f} n={len(records)} -> {output_dir}")
+    return result
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command")
@@ -1252,13 +1476,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     evaluate_parser = subparsers.add_parser(
-        "evaluate", help="Evaluate a checkpoint on an explicitly selected official split"
+        "evaluate",
+        help="Evaluate a checkpoint on the official public test split or on a manifest CSV",
     )
     evaluate_parser.add_argument("--checkpoint", type=Path, required=True)
     evaluate_parser.add_argument("--config", default="configs/ft_cs_dialogue.yaml")
     evaluate_parser.add_argument("--dataset-root", type=Path)
+    target = evaluate_parser.add_mutually_exclusive_group(required=True)
+    target.add_argument("--split", choices=("public_test",))
+    target.add_argument(
+        "--manifest", type=Path,
+        help="manifest CSV, e.g. recordings/ours/test_manifest.csv",
+    )
     evaluate_parser.add_argument(
-        "--split", choices=("public_test",), required=True
+        "--audio-root", type=Path,
+        help="folder audio_path is relative to (default: the manifest's folder)",
+    )
+    evaluate_parser.add_argument(
+        "--output-dir", type=Path,
+        help="where --manifest writes metrics.json and predictions.csv",
     )
     evaluate_parser.add_argument("--batch-size", type=int, default=8)
     evaluate_parser.add_argument(
@@ -1275,6 +1511,22 @@ def main(argv: list[str] | None = None) -> None:
         argv = ["train", *argv]
 
     args = build_parser().parse_args(argv)
+    if args.command == "evaluate" and args.manifest is not None:
+        result = evaluate_manifest(
+            args.checkpoint,
+            args.manifest,
+            audio_root=args.audio_root,
+            config_path=args.config,
+            batch_size=args.batch_size,
+            device_selection=args.device,
+            mixed_precision=args.mixed_precision,
+            output_dir=args.output_dir,
+        )
+        print(json.dumps(
+            {key: result[key] for key in ("mer", "n_utterances", "subsets", "output_dir")},
+            ensure_ascii=False, indent=2,
+        ))
+        return
     if args.command == "evaluate":
         result = evaluate_public_test(
             args.checkpoint,
