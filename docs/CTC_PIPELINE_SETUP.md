@@ -112,11 +112,24 @@ Condition A was trained with W&B disabled and later backfilled as run `A_clean`,
 `2mwhcmeh`. **Keep that run.** Do not create a second backfill. Its metadata is aligned with
 A-noise/B in place.
 
-**State of A_clean (2026-12-03, workstation validation):**
-- Group `condition-comparison` and tag `A` persisted.
-- The summary changes did **not** persist. They were written through the Public API, and the
-  old script then "confirmed" them from a cached object.
-- The next update therefore only needs to write the summary keys.
+**State of A_clean (2026-12-03, after two validation rounds):**
+- Group `condition-comparison`, tag `A` and all five new `time/*` summary keys persisted.
+  The summary additions appeared only some time after the Public API write: a propagation
+  delay of more than about 2 minutes.
+- The stale `time/total_minutes` (115.1, written by the first backfill as if it were a complete
+  total) could **not** be removed. Neither path removed it:
+  - the Public API: the full summary was sent without the key, in the same write whose
+    additions did persist;
+  - SDK resume: an explicit removal record, which the SDK serializes correctly (checked offline).
+- The key was never logged as history. Most likely the backend (`api.forge.coreweave.com`)
+  merges summary writes and ignores removals. This is inferred from these observations, not
+  confirmed by W&B.
+- The documented fallback is `--stale-key-policy deprecate`. It keeps `time/total_minutes`
+  and adds `time/total_minutes_status`, a fixed "LEGACY, DO NOT USE … use
+  `time/partial_total_minutes`" note. The script prints a `LIMITATION` line on every run
+  instead of reporting the key as deleted. It only adds a key, so `test/*`, `ours_test/*`
+  and all other metrics are untouched.
+- Every live write needs a fresh read-only preview and Charlie's explicit approval.
 - W&B UI and history checks are still pending.
 
 ```powershell
@@ -124,23 +137,25 @@ A-noise/B in place.
 uv run python scripts/wandb_backfill_run.py `
   --run-id 2mwhcmeh --name A_clean `
   --run-dir checkpoints/ft_cs_dialogue_validated `
-  --test-json checkpoints/A_clean_public_test_metrics.json --dry-run
+  --test-json checkpoints/A_clean_public_test_metrics.json --dry-run `
+  --stale-key-policy deprecate
 # 2) read-only preview: reads the existing run and prints the exact diff, writes nothing
 uv run python scripts/wandb_backfill_run.py `
   --run-id 2mwhcmeh --name A_clean `
   --run-dir checkpoints/ft_cs_dialogue_validated `
-  --test-json checkpoints/A_clean_public_test_metrics.json
+  --test-json checkpoints/A_clean_public_test_metrics.json --stale-key-policy deprecate
 # 3) only after the preview is approved: apply, then verify with fresh reads
 uv run python scripts/wandb_backfill_run.py `
   --run-id 2mwhcmeh --name A_clean `
   --run-dir checkpoints/ft_cs_dialogue_validated `
-  --test-json checkpoints/A_clean_public_test_metrics.json --yes
+  --test-json checkpoints/A_clean_public_test_metrics.json --stale-key-policy deprecate --yes
 echo "exit code: $LASTEXITCODE"   # 0 = everything verified; 2 = partial update
 # 4) independent check in a NEW process: must print "Existing run already matches"
+#    plus the LIMITATION line for time/total_minutes
 uv run python scripts/wandb_backfill_run.py `
   --run-id 2mwhcmeh --name A_clean `
   --run-dir checkpoints/ft_cs_dialogue_validated `
-  --test-json checkpoints/A_clean_public_test_metrics.json
+  --test-json checkpoints/A_clean_public_test_metrics.json --stale-key-policy deprecate
 ```
 
 How `--yes` writes:
@@ -149,21 +164,22 @@ How `--yes` writes:
 - **Two separate writes**, because W&B has no atomic update of run fields plus summary, and
   only outstanding differences are written:
   1. group/tags through the Public API (`run.update()`; tags are only added);
-  2. summary keys through `--summary-method resume` (default). This is an SDK
-     `wandb.init(id="2mwhcmeh", resume="must")` that edits the summary and finishes. It is the
-     same path that stored A_clean's original summary, and it fails instead of creating a run.
-     It makes no `log()` call; stats, console, code and git capture are off.
+  2. summary keys through `--summary-method api` (default; Public API upsert, whose additions
+     did persist after a delay) or `--summary-method resume` (SDK
+     `wandb.init(id="2mwhcmeh", resume="must")`, which fails instead of creating a run; it makes
+     no `log()` call, with stats, console, code and git capture off).
 - **Side effect of `resume`:** the run's state goes back to running and then finished, and W&B
   runtime bookkeeping keys may change.
-- `--summary-method api` uses the Public API summary upsert. W&B accepted that upsert on
-  2026-12-03, but a fresh read did not show it, so `api` is not the default.
+- **Removing keys:** removal of summary keys did not persist with either method (see above), so
+  use `--stale-key-policy deprecate` for stale keys.
 
 Verification and failure reporting:
 - **Fresh reads.** After each write, the script re-reads the run with a new `wandb.Api()`;
   `Api.run()` caches Run objects, and that cache caused the earlier false confirmation.
-- **Polling.** It polls up to `--verify-timeout` (default 120 s) and prints every
-  observation. "persisted after N s" means a backend delay; "NOT persisted after 120 s" means
-  the write did not persist.
+- **Polling.** It polls up to `--verify-timeout` (default 600 s) and prints every
+  observation. "persisted after N s" means a backend delay; "NOT persisted" at the timeout means
+  the change is not visible yet. Check it with a read-only preview later before writing
+  again.
 - **Exit status.** Any partial result is printed as `PARTIAL UPDATE` and the script exits
   with status 2.
 

@@ -13,18 +13,27 @@ TWO EXPLICIT MODES
                             two separate writes, because W&B has no atomic update of run fields
                             plus summary:
                               1. group/tags  via the Public API (`run.update()`);
-                              2. summary     via `--summary-method resume` (default: SDK
+                              2. summary     via `--summary-method api` (default: Public API
+                                 upsert) or `--summary-method resume` (SDK
                                  `wandb.init(id=..., resume="must")`, which fails rather than
-                                 create a run) or `--summary-method api` (Public API upsert).
+                                 create a run).
                             Each write is verified with FRESH Api reads (`Api.run()` caches Run
                             objects), polling up to --verify-timeout. Partial success is reported
                             and the script exits with status 2. Re-running it is idempotent: only
                             outstanding differences are written.
+    --stale-key-policy      `remove` (default) asks W&B to delete mislabelled summary keys;
+                            `deprecate` keeps them and adds `<key>_status` beside each one, and
+                            prints a LIMITATION line every time instead of claiming deletion.
     --dry-run (either mode) prints what would be sent and does not import or contact W&B.
 
-Observed on 2026-12-03 (wandb 0.31.0, our W&B server): the Public API summary upsert was
-accepted, but a fresh read did not show it, while group/tags did persist. The `api` summary method
-is therefore not the default.
+Observed on 2026-12-03 (wandb 0.31.0, backend api.forge.coreweave.com):
+  * Public API summary additions were not visible right after the write but appeared later
+    (propagation delay, more than about 2 minutes).
+  * Removing `time/total_minutes` did not persist through either path: the Public API (full
+    summary sent without the key, in the same mutation whose additions did persist) or SDK
+    resume (explicit SummaryRecord.remove; offline check: the SDK does serialize it). The key
+    was only ever written to the summary, never to history. Most likely the backend merges
+    summary updates and ignores removals, so use `--stale-key-policy deprecate`.
 
 What the update mode cannot do: rewrite history rows that were already logged, or the metric
 axes recorded with them. An existing run keeps its logged curves; only its group, tags and
@@ -322,6 +331,41 @@ def apply_summary_update_resume(args, plan: dict[str, Any]) -> None:
         run.finish()
 
 
+STATUS_SUFFIX = "_status"
+
+
+def deprecation_note(key: str, summary: dict[str, Any]) -> str:
+    """Deterministic text (so re-runs are idempotent) for a stale key that cannot be removed."""
+    timed = summary.get("time/timed_epochs", "?")
+    return (f"LEGACY, DO NOT USE: {key} holds a partial total over epochs {timed} only; "
+            f"use time/partial_total_minutes. Kept because the W&B backend did not apply "
+            f"summary key removal (observed 2026-12-03, wandb 0.31.0).")
+
+
+def apply_stale_key_policy(
+    summary: dict[str, Any], stale_keys: tuple[str, ...], remote_keys: set[str], policy: str,
+) -> tuple[dict[str, Any], tuple[str, ...], list[str]]:
+    """Return (desired summary, keys to remove, limitation lines) for the chosen policy.
+
+    remove     ask W&B to delete stale keys (default).
+    deprecate  leave stale keys that are still present and add ``<key>_status`` next to each.
+               This only adds keys, so existing metrics (dev/*, test/*, ours_test/*, ...) are
+               not touched. The stale value stays visible, and the script says so every time.
+    """
+    if policy == "remove":
+        return summary, stale_keys, []
+    summary = dict(summary)
+    limitations = []
+    for key in stale_keys:
+        if key in remote_keys:
+            summary[key + STATUS_SUFFIX] = deprecation_note(key, summary)
+            limitations.append(
+                f"LIMITATION: summary[{key!r}] is still present (not deleted); it is marked by "
+                f"summary[{key + STATUS_SUFFIX!r}]."
+            )
+    return summary, (), limitations
+
+
 def read_fresh_plan(args, summary: dict[str, Any], stale_keys: tuple[str, ...]) -> dict[str, Any]:
     """Re-read the run with a NEW Api object. ``wandb.Api().run(path)`` caches the Run object per
     path, so re-reading through the same Api returns the locally edited object, not the server's
@@ -359,7 +403,9 @@ def wait_for_persistence(
             print(f"  {label}: persisted (fresh read #{attempt}, {elapsed:.0f}s after write)")
             return True
         if elapsed >= args.verify_timeout:
-            print(f"  {label}: NOT persisted after {elapsed:.0f}s ({attempt} fresh reads); still outstanding:")
+            print(f"  {label}: NOT persisted after {elapsed:.0f}s ({attempt} fresh reads); still outstanding "
+                  "(additions have appeared only after more than 2 min before, so check with a "
+                  "read-only preview later before writing again):")
             print_plan(remaining)
             return False
         sleep(min(args.verify_interval, max(args.verify_timeout - elapsed, 0)))
@@ -379,11 +425,16 @@ def update_existing_run(args, summary: dict[str, Any], stale_keys: tuple[str, ..
             f"Run {path} is named {run.name!r}, not {args.name!r}. Refusing to update the wrong "
             "run; check --run-id/--name."
         )
+    summary, stale_keys, limitations = apply_stale_key_policy(
+        summary, stale_keys, set(run.summary_metrics or {}), args.stale_key_policy,
+    )
     plan = plan_existing_run_update(
         run, group=args.group, tags=args.tags, summary=summary, stale_keys=stale_keys,
     )
     print(f"\nExisting run {path} ({run.name}):")
     print_plan(plan)
+    for line in limitations:
+        print(line)
     if plan_is_empty(plan):
         return
     if not args.yes:
@@ -417,6 +468,8 @@ def update_existing_run(args, summary: dict[str, Any], stale_keys: tuple[str, ..
     if all(results.values()):
         print(f"\nUpdated {path}: every planned change is visible in a fresh read. "
               "No history rows were written.")
+        for line in limitations:
+            print(line)
         return
     failed = ", ".join(name for name, ok in results.items() if not ok)
     done = ", ".join(name for name, ok in results.items() if ok) or "nothing"
@@ -483,12 +536,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
                     help="create mode only")
     ap.add_argument("--dry-run", action="store_true", help="print what would be sent; do not import or contact W&B")
     ap.add_argument("--yes", action="store_true", help="update mode: apply the planned changes")
-    ap.add_argument("--summary-method", choices=("resume", "api"), default="resume",
-                    help="update mode: how summary keys are written. 'resume' = SDK "
-                         "wandb.init(resume='must') (default; same path as the original upload); "
-                         "'api' = Public API upsert (did not persist on our server, 2026-12-03)")
-    ap.add_argument("--verify-timeout", type=float, default=120.0,
-                    help="update mode: seconds to poll fresh reads for each write (default 120)")
+    ap.add_argument("--summary-method", choices=("api", "resume"), default="api",
+                    help="update mode: how summary keys are written. 'api' = Public API upsert "
+                         "(default; additions persisted on our server, after a delay); 'resume' = "
+                         "SDK wandb.init(resume='must')")
+    ap.add_argument("--stale-key-policy", choices=("remove", "deprecate"), default="remove",
+                    help="update mode: 'remove' asks W&B to delete mislabelled keys; 'deprecate' "
+                         "keeps them and adds '<key>_status' (use when removal does not persist)")
+    ap.add_argument("--verify-timeout", type=float, default=600.0,
+                    help="update mode: seconds to poll fresh reads for each write (default 600)")
     ap.add_argument("--verify-interval", type=float, default=10.0,
                     help="update mode: seconds between fresh reads (default 10)")
     ap.add_argument("--allow-duplicate-name", action="store_true",
@@ -507,6 +563,8 @@ def main(argv: list[str] | None = None) -> None:
     else:
         if args.yes:
             raise SystemExit("--yes only applies to --run-id updates")
+        if args.stale_key_policy != "remove":
+            raise SystemExit("--stale-key-policy only applies to --run-id updates")
         if args.config is None:
             raise SystemExit("--config is required when creating a new run")
 
@@ -520,6 +578,10 @@ def main(argv: list[str] | None = None) -> None:
     print("summary:", json.dumps(summary, indent=2))
     if updating:
         print("history: not sent (update mode never appends history)")
+        if args.stale_key_policy == "deprecate":
+            for key in stale_keys:
+                print(f"stale key policy 'deprecate': if the run still has {key!r}, it is kept "
+                      f"and {key + STATUS_SUFFIX!r} is added")
     if args.dry_run:
         print("\n--dry-run: nothing sent to W&B.")
         return

@@ -180,6 +180,8 @@ class Backend:
             "systemMetrics": "{}", "projectId": 1, "user": {"name": "charlie"},
         }
         self.drop_api_summary = False   # server accepts the summary upsert but does not keep it
+        self.merge_summary = False      # server merges summary writes and ignores removals
+                                        # (what the workstation observed on 2026-12-03)
         self.lag_reads = 0              # next N reads after a write return the old snapshot
         self.mutations = []
         self.resume_inits = []
@@ -189,6 +191,11 @@ class Backend:
 
     def summary(self):
         return json.loads(self.state["summaryMetrics"])
+
+    def store_summary(self, new):
+        if self.merge_summary:
+            new = {**self.summary(), **new}
+        self.state["summaryMetrics"] = json.dumps(new)
 
     def _wrote(self, before):
         if self.lag_reads:
@@ -204,7 +211,7 @@ class Backend:
             if "groupName" in variables:
                 self.state["group"] = variables["groupName"]
             if variables.get("summaryMetrics") is not None and not self.drop_api_summary:
-                self.state["summaryMetrics"] = variables["summaryMetrics"]
+                self.store_summary(json.loads(variables["summaryMetrics"]))
             self._wrote(before)
             return {"upsertBucket": {"bucket": {"id": self.state["id"]}}}
         if self._stale_left:
@@ -269,7 +276,7 @@ def install_fake_wandb(monkeypatch, backend, runs_by_name=None, *, resume_error=
         def finish(self):
             if resume_persists:
                 before = json.loads(json.dumps(backend.state))
-                backend.state["summaryMetrics"] = json.dumps(self.summary.data)
+                backend.store_summary(self.summary.data)
                 backend._wrote(before)
 
     class FakeWandb:
@@ -342,7 +349,8 @@ def test_resume_summary_persists_and_fresh_process_is_noop(monkeypatch, tmp_path
     backend = Backend(group="condition-comparison", tags=("backfilled", "A"))
     calls = install_fake_wandb(monkeypatch, backend)
 
-    backfill.main(update_argv(run_dir, test_json, "--yes", "--verify-timeout", "0"))
+    backfill.main(update_argv(run_dir, test_json, "--yes", "--verify-timeout", "0",
+                              "--summary-method", "resume"))
 
     out = capsys.readouterr().out
     assert "[1/2] metadata" not in out  # already persisted: not re-sent
@@ -359,7 +367,7 @@ def test_resume_summary_persists_and_fresh_process_is_noop(monkeypatch, tmp_path
     assert backend.history_rows == 0
 
     # A brand-new process (new Api objects) now sees nothing to do and writes nothing.
-    backfill.main(update_argv(run_dir, test_json, "--yes"))
+    backfill.main(update_argv(run_dir, test_json, "--yes", "--summary-method", "resume"))
     assert "already matches" in capsys.readouterr().out
     assert calls["init"] == 1 and backend.mutations == []
 
@@ -386,7 +394,8 @@ def test_summary_write_error_after_metadata_reports_partial(monkeypatch, tmp_pat
     backend = Backend()
     install_fake_wandb(monkeypatch, backend, resume_error=RuntimeError("network down"))
     with pytest.raises(SystemExit) as excinfo:
-        backfill.main(update_argv(run_dir, test_json, "--yes", "--verify-timeout", "0"))
+        backfill.main(update_argv(run_dir, test_json, "--yes", "--verify-timeout", "0",
+                                  "--summary-method", "resume"))
     assert excinfo.value.code == 2
     out = capsys.readouterr().out
     assert "summary: write raised RuntimeError: network down" in out
@@ -515,6 +524,7 @@ def test_create_logs_history_once_with_shared_axes(monkeypatch, tmp_path):
     ([], "--config is required"),
     (["--run-id", "x", "--allow-duplicate-name"], "create-mode option"),
     (["--run-id", "x", "--mode", "offline"], "need online W&B"),
+    (["--config", "c.yaml", "--stale-key-policy", "deprecate"], "only applies to --run-id"),
 ])
 def test_conflicting_backfill_options_are_rejected(tmp_path, argv, message):
     run_dir, _ = make_condition_a_run(tmp_path)
@@ -528,3 +538,93 @@ def test_backfill_env_overrides_target(monkeypatch):
     monkeypatch.setenv("WANDB_RUN_GROUP", "other-group")
     args = backfill.build_arg_parser().parse_args(["--run-dir", "x", "--name", "n"])
     assert (args.entity, args.project, args.group) == ("other-team", "other-project", "other-group")
+
+
+# ---- round 2: removal ignored by the backend; documented deprecation fallback ---------------
+
+def round2_backend(**extra):
+    """A_clean after round 1 + delayed persistence: everything done except the stale key."""
+    summary = {"best/epoch": 5, "best/dev_MER": 0.211120, "best_dev/MER/CN": 0.2,
+               "best_dev/MER/EN": 0.25, "best_dev/MER/MIX": 0.22, "test/MER": 0.232746,
+               "test/loss": 1.1, "test/MER/CN": 0.21, "test/MER/EN": 0.3, "test/MER/MIX": 0.24,
+               "time/timing_source": "checkpoint_mtime_interval", "time/timed_epochs": "2,3,4,5",
+               "time/mean_timed_epoch_minutes": 28.775, "time/partial_total_minutes": 115.1,
+               "time/untimed_epochs": "1", "time/total_minutes": 115.1,
+               "ours_test/MER": 0.41, "ours_test/MER/MIX": 0.45, "_step": 4, "dev/MER": 0.25}
+    summary.update(extra)
+    backend = Backend(group="condition-comparison", tags=("backfilled", "A"), summary=summary)
+    backend.merge_summary = True
+    return backend
+
+
+@pytest.mark.parametrize("method", ["api", "resume"])
+def test_removal_ignored_by_backend_is_reported_not_passed(monkeypatch, tmp_path, capsys, method):
+    run_dir, test_json = make_condition_a_run(tmp_path)
+    backend = round2_backend()
+    install_fake_wandb(monkeypatch, backend)
+    with pytest.raises(SystemExit) as excinfo:
+        backfill.main(update_argv(run_dir, test_json, "--yes", "--verify-timeout", "0",
+                                  "--summary-method", method))
+    assert excinfo.value.code == 2
+    out = capsys.readouterr().out
+    assert "remove summary['time/total_minutes']" in out and "PARTIAL UPDATE" in out
+    assert backend.summary()["time/total_minutes"] == 115.1
+
+
+def test_deprecate_policy_adds_status_preserves_metrics_and_is_idempotent(
+    monkeypatch, tmp_path, capsys
+):
+    run_dir, test_json = make_condition_a_run(tmp_path)
+    backend = round2_backend()
+    before = backend.summary()
+    calls = install_fake_wandb(monkeypatch, backend)
+
+    backfill.main(update_argv(run_dir, test_json, "--stale-key-policy", "deprecate"))
+    preview = capsys.readouterr().out
+    assert "summary['time/total_minutes_status']: None ->" in preview
+    assert "remove summary" not in preview
+    assert "LIMITATION: summary['time/total_minutes'] is still present (not deleted)" in preview
+    assert backend.mutations == []
+
+    backfill.main(update_argv(run_dir, test_json, "--yes", "--verify-timeout", "0",
+                              "--stale-key-policy", "deprecate"))
+    out = capsys.readouterr().out
+    assert "every planned change is visible" in out and "LIMITATION" in out
+    after = backend.summary()
+    added = {k: v for k, v in after.items() if k not in before}
+    assert list(added) == ["time/total_minutes_status"]
+    assert "LEGACY, DO NOT USE" in added["time/total_minutes_status"]
+    assert "epochs 2,3,4,5" in added["time/total_minutes_status"]
+    assert {k: after[k] for k in before} == before  # ours_test/*, test/*, stale key: unchanged
+    assert backend.history_rows == 0 and calls["init"] == 0
+
+    writes = len(backend.mutations)
+    backfill.main(update_argv(run_dir, test_json, "--yes", "--stale-key-policy", "deprecate"))
+    out = capsys.readouterr().out
+    assert "already matches" in out and "LIMITATION" in out
+    assert len(backend.mutations) == writes
+
+
+def test_deprecate_policy_adds_nothing_when_stale_key_is_absent(monkeypatch, tmp_path, capsys):
+    run_dir, test_json = make_condition_a_run(tmp_path)
+    backend = round2_backend()
+    data = backend.summary()
+    del data["time/total_minutes"]
+    backend.state["summaryMetrics"] = json.dumps(data)
+    install_fake_wandb(monkeypatch, backend)
+    backfill.main(update_argv(run_dir, test_json, "--stale-key-policy", "deprecate"))
+    out = capsys.readouterr().out
+    assert "already matches" in out and "LIMITATION" not in out
+
+
+def test_deprecate_dry_run_is_local(monkeypatch, tmp_path, capsys):
+    run_dir, test_json = make_condition_a_run(tmp_path)
+
+    class Explodes:
+        def __getattr__(self, name):
+            raise AssertionError("--dry-run must not touch wandb")
+
+    monkeypatch.setitem(sys.modules, "wandb", Explodes())
+    backfill.main(update_argv(run_dir, test_json, "--dry-run", "--stale-key-policy", "deprecate"))
+    out = capsys.readouterr().out
+    assert "'time/total_minutes_status' is added" in out
