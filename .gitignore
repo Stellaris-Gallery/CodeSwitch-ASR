@@ -29,3 +29,6 @@ outputs/
 Thumbs.db
 desktop.ini
 .vscode/
+
+# Diagnostic probe logs (keep local; share selectively)
+runs/
