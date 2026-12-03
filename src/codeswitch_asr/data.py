@@ -323,12 +323,16 @@ class CSDialogueCTCDataset(Dataset):
         *,
         allow_oov: bool = False,
         delimiter_policy: str = "all",
+        augment=None,
     ):
+        """``augment``: optional callable(audio float32 array) -> audio, applied to the
+        waveform before feature extraction. Pass it for TRAINING data only."""
         if delimiter_policy not in DELIMITER_POLICIES:
             raise ValueError(f"delimiter policy must be one of {DELIMITER_POLICIES}")
         self.records = records
         self.processor = processor
         self.delimiter_policy = delimiter_policy
+        self.augment = augment
         vocab = processor.tokenizer.get_vocab()
         if not allow_oov:
             for row in records:
@@ -343,6 +347,8 @@ class CSDialogueCTCDataset(Dataset):
         audio, sample_rate = sf.read(str(row.audio_path), dtype="float32", always_2d=False)
         if sample_rate != SAMPLE_RATE or audio.ndim != 1:
             raise ValueError(f"Expected mono 16-kHz WAV: {row.audio_path}")
+        if self.augment is not None:
+            audio = self.augment(audio)
         values = self.processor.feature_extractor(
             audio, sampling_rate=SAMPLE_RATE, return_attention_mask=True
         ).input_values[0]

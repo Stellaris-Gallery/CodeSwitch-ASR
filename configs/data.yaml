@@ -34,7 +34,14 @@ vocab:
   pad_token: "<blank>"           # Must be the same ID as CTC blank
   size: 2951                     # Generated from retained train only
 
-augment:
-  room_tone: recordings/room_tone/
-  snr_db: [10]
-  reverb: true                    # Simulated with pyroomacoustics
+augment:                          # A-noise / B training audio only; dev and test are never augmented
+  room_tone: recordings/room_tone/  # from scripts/prepare_ours.py; relative to the repo root
+  room_tone_glob: "*_train_roomtone*.wav"   # training sessions only, test-session room tone stays unseen
+  p_noise: 0.8                    # share of utterances that get room tone
+  snr_db: [5, 20]                 # random per utterance; our test sessions: median 11 dB, p10-p90 7-18 dB
+  reverb: true                    # simulated with pyroomacoustics
+  p_reverb: 0.5                   # share of utterances that get reverb (applied before noise)
+  room_dim: [12.0, 3.5, 4.0]      # our recording room, metres
+  rt60: [0.2, 0.35]               # target for inverse_sabine; simulated RT60 comes out ~0.3-0.75 s here
+  source_mic_distance: [1.0, 3.0] # metres
+  rir_count: 64                   # RIRs simulated once at the start of training
