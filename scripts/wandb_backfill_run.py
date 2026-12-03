@@ -8,16 +8,27 @@ TWO EXPLICIT MODES
     create  (no --run-id)   make ONE new run and replay the per-epoch history into it.
                             Refuses if a run with the same --name already exists in the project.
     update  (--run-id ID)   fix the metadata of an EXISTING run: group, tags (added, never removed)
-                            and summary keys. Uses the W&B Public API (`wandb.Api().run(...)` +
-                            `run.update()`); it never calls `wandb.init`, so it cannot create a
-                            run and never appends history rows. Without --yes it only shows the
-                            planned changes. Re-running it is idempotent: nothing is sent when the
-                            run already matches.
+                            and summary keys. Never appends history rows and never creates a run.
+                            Without --yes it only shows the planned changes. With --yes it makes
+                            two separate writes, because W&B has no atomic update of run fields
+                            plus summary:
+                              1. group/tags  via the Public API (`run.update()`);
+                              2. summary     via `--summary-method resume` (default: SDK
+                                 `wandb.init(id=..., resume="must")`, which fails rather than
+                                 create a run) or `--summary-method api` (Public API upsert).
+                            Each write is verified with FRESH Api reads (`Api.run()` caches Run
+                            objects), polling up to --verify-timeout. Partial success is reported
+                            and the script exits with status 2. Re-running it is idempotent: only
+                            outstanding differences are written.
     --dry-run (either mode) prints what would be sent and does not import or contact W&B.
 
-What the update mode cannot do (W&B limitation, verified against wandb 0.31.0): rewrite history
-rows that were already logged or the metric axes recorded with them. An existing run keeps its
-logged curves; only its group, tags and summary are changed.
+Observed on 2026-12-03 (wandb 0.31.0, our W&B server): the Public API summary upsert was
+accepted, but a fresh read did not show it, while group/tags did persist. The `api` summary method
+is therefore not the default.
+
+What the update mode cannot do: rewrite history rows that were already logged, or the metric
+axes recorded with them. An existing run keeps its logged curves; only its group, tags and
+summary are changed.
 
 What it reads (all written by `codeswitch_asr.finetune train`):
     <run-dir>/validation_progress.json    one row per epoch: train loss, dev loss, dev MER
@@ -33,8 +44,10 @@ TIMING
     validation_progress.json; those are used as they are. Older runs (Condition A) have none, so
     the full-epoch wall clock is reconstructed from the modification times of consecutive
     epoch-N/training_state.pt files. That interval covers training, Dev evaluation, diagnostics
-    and checkpoint writing; it says nothing about pure training time, so the training-only and
-    Dev-only keys stay empty. Epoch 1 has no previous checkpoint and is left unavailable (the only
+    and checkpoint writing (plus small inter-epoch overhead), so it is only approximately
+    comparable to live time/epoch_minutes. It says nothing about pure training time, so the
+    training-only and Dev-only keys stay empty. Zero or negative intervals (reordered mtimes) are
+    marked unavailable. Epoch 1 has no previous checkpoint and is left unavailable (the only
     earlier file is written before model loading, so that interval would include start-up).
     A total over only some epochs is labelled time/partial_total_minutes. The summary key
     time/timing_source records how the numbers were obtained. Run this on the original training
@@ -46,7 +59,7 @@ Usage (from the repository root, on the workstation):
         --run-dir checkpoints/ft_cs_dialogue_validated \
         --test-json checkpoints/A_clean_public_test_metrics.json --dry-run
     # same command without --dry-run: reads the run and prints the diff (no writes)
-    # same command with --yes: applies the diff
+    # same command with --yes: applies the diff, then verifies it with fresh reads
 """
 
 from __future__ import annotations
@@ -94,8 +107,20 @@ def epoch_minutes(run_dir: Path, n_epochs: int) -> list[float | None]:
         state = run_dir / f"epoch-{n}" / "training_state.pt"
         marks.append(state.stat().st_mtime if state.is_file() else None)
     out: list[float | None] = [None] if n_epochs else []
-    for before, after in zip(marks, marks[1:]):
-        out.append(round((after - before) / 60, 2) if before is not None and after is not None else None)
+    bad_marks: set[int] = set()  # indexes into marks whose timestamp cannot be trusted
+    for index, (before, after) in enumerate(zip(marks, marks[1:]), start=1):
+        if before is not None and after is not None and after <= before:
+            # A copied/touched folder can reorder mtimes. Either endpoint may be the wrong one,
+            # so every interval touching either endpoint is unreliable.
+            print(f"WARNING: epoch {index + 1}: checkpoint mtime interval is "
+                  f"{after - before:.1f}s (not positive); marking it and the adjacent "
+                  "intervals unavailable", file=sys.stderr)
+            bad_marks.update({index - 1, index})
+    for index, (before, after) in enumerate(zip(marks, marks[1:]), start=1):
+        if before is None or after is None or {index - 1, index} & bad_marks:
+            out.append(None)
+        else:
+            out.append(round((after - before) / 60, 2))
     return out
 
 
@@ -235,17 +260,109 @@ def print_plan(plan: dict[str, Any]) -> None:
         print(f"  remove summary[{key!r}] (would be mislabelled)")
 
 
-def apply_existing_run_update(run: Any, plan: dict[str, Any]) -> None:
-    """One Public API write: group/tags/summary only. History, config and notes are untouched."""
+def metadata_part(plan: dict[str, Any]) -> dict[str, Any]:
+    return {"group": plan["group"], "add_tags": plan["add_tags"], "set_summary": {}, "remove_summary": []}
+
+
+def summary_part(plan: dict[str, Any]) -> dict[str, Any]:
+    return {"group": None, "add_tags": [], "set_summary": plan["set_summary"],
+            "remove_summary": plan["remove_summary"]}
+
+
+def apply_metadata_update(run: Any, plan: dict[str, Any]) -> None:
+    """Group/tags through the Public API (one upsertBucket for the run fields).
+
+    Note: wandb 0.31.0's ``Run.update()`` also re-sends the summary it currently holds, as a
+    SECOND upsertBucket. The summary is left unmodified here, so that second call only
+    re-sends the values it read. Summary changes are written separately and verified on their own.
+    """
     if plan["group"]:
         run.group = plan["group"][1]
     if plan["add_tags"]:
         run.tags = list(run.tags or []) + plan["add_tags"]
+    run.update()
+
+
+def apply_summary_update_api(run: Any, plan: dict[str, Any]) -> None:
+    """Summary through the Public API: HTTPSummary edits committed by ``summary.update()``."""
     for key in plan["remove_summary"]:
         del run.summary[key]
     for key, (_, new) in plan["set_summary"].items():
         run.summary[key] = new
-    run.update()  # sends tags, group and the full summary in upsertBucket
+    run.summary.update()
+
+
+def apply_summary_update_resume(args, plan: dict[str, Any]) -> None:
+    """Summary through the SDK: ``wandb.init(id=..., resume="must")``, edit summary, finish.
+
+    This is the same write path that stored A_clean's original summary and that
+    ``finetune evaluate --wandb-run-id`` uses. ``resume="must"`` fails instead of creating a run.
+    No ``log()`` call is made, so no history row is added. Stats, console capture, code and git
+    capture are switched off. The SDK still records the resume itself (the run's state goes back
+    to running and then finished, and runtime bookkeeping keys may change).
+    """
+    import wandb
+
+    settings = wandb.Settings(
+        x_disable_stats=True, x_disable_meta=True, x_disable_machine_info=True,
+        console="off", save_code=False, disable_code=True, disable_git=True,
+        x_save_requirements=False,
+    )
+    run = wandb.init(entity=args.entity, project=args.project, id=args.run_id,
+                     resume="must", mode="online", settings=settings)
+    try:
+        if run.name != args.name:
+            raise SystemExit(f"Resumed run is named {run.name!r}, not {args.name!r}; not writing.")
+        present = set(run.summary.keys())
+        for key in plan["remove_summary"]:
+            if key in present:
+                del run.summary[key]
+        run.summary.update({key: new for key, (_, new) in plan["set_summary"].items()})
+    finally:
+        run.finish()
+
+
+def read_fresh_plan(args, summary: dict[str, Any], stale_keys: tuple[str, ...]) -> dict[str, Any]:
+    """Re-read the run with a NEW Api object. ``wandb.Api().run(path)`` caches the Run object per
+    path, so re-reading through the same Api returns the locally edited object, not the server's
+    state (this caused a false "confirmed" message before)."""
+    import wandb
+
+    api = wandb.Api()
+    api.flush()
+    run = api.run(f"{args.entity}/{args.project}/{args.run_id}")
+    return plan_existing_run_update(
+        run, group=args.group, tags=args.tags, summary=summary, stale_keys=stale_keys,
+    )
+
+
+def wait_for_persistence(
+    args, summary: dict[str, Any], stale_keys: tuple[str, ...], *, part, label: str,
+    sleep=None, clock=None,
+) -> bool:
+    """Poll fresh reads until ``part(plan)`` is empty or ``--verify-timeout`` expires.
+
+    Prints every observation, so a backend propagation delay ("persisted after Ns") can be told
+    apart from a write that never persisted ("still outstanding after timeout").
+    """
+    import time
+
+    sleep = sleep or time.sleep
+    clock = clock or time.monotonic
+    start = clock()
+    attempt = 0
+    while True:
+        attempt += 1
+        remaining = part(read_fresh_plan(args, summary, stale_keys))
+        elapsed = clock() - start
+        if plan_is_empty(remaining):
+            print(f"  {label}: persisted (fresh read #{attempt}, {elapsed:.0f}s after write)")
+            return True
+        if elapsed >= args.verify_timeout:
+            print(f"  {label}: NOT persisted after {elapsed:.0f}s ({attempt} fresh reads); still outstanding:")
+            print_plan(remaining)
+            return False
+        sleep(min(args.verify_interval, max(args.verify_timeout - elapsed, 0)))
 
 
 def update_existing_run(args, summary: dict[str, Any], stale_keys: tuple[str, ...]) -> None:
@@ -272,15 +389,39 @@ def update_existing_run(args, summary: dict[str, Any], stale_keys: tuple[str, ..
     if not args.yes:
         print("\nPreview only: nothing was changed. Re-run with --yes to apply.")
         return
-    apply_existing_run_update(run, plan)
-    remaining = plan_existing_run_update(
-        api.run(path), group=args.group, tags=args.tags, summary=summary, stale_keys=stale_keys,
-    )
-    if plan_is_empty(remaining):
-        print(f"\nUpdated {path}; re-read confirms it now matches. History was not touched.")
-    else:
-        print("\nWARNING: re-read still differs:")
-        print_plan(remaining)
+
+    # Two separate writes (W&B has no atomic run+summary update); each is verified on its own
+    # with fresh reads, and partial success is reported as such.
+    results: dict[str, bool] = {}
+
+    def write_and_verify(name: str, write, part) -> None:
+        try:
+            write()
+        except SystemExit:
+            raise
+        except Exception as exc:  # report and still verify: the write may have half-applied
+            print(f"  {name}: write raised {type(exc).__name__}: {exc}")
+        results[name] = wait_for_persistence(args, summary, stale_keys, part=part, label=name)
+
+    if not plan_is_empty(metadata_part(plan)):
+        print("\n[1/2] metadata (group/tags) via Public API run.update() ...")
+        write_and_verify("metadata", lambda: apply_metadata_update(run, plan), metadata_part)
+    if not plan_is_empty(summary_part(plan)):
+        print(f"\n[2/2] summary via {args.summary_method!r} ...")
+        if args.summary_method == "api":
+            write = lambda: apply_summary_update_api(run, plan)  # noqa: E731
+        else:
+            write = lambda: apply_summary_update_resume(args, plan)  # noqa: E731
+        write_and_verify("summary", write, summary_part)
+
+    if all(results.values()):
+        print(f"\nUpdated {path}: every planned change is visible in a fresh read. "
+              "No history rows were written.")
+        return
+    failed = ", ".join(name for name, ok in results.items() if not ok)
+    done = ", ".join(name for name, ok in results.items() if ok) or "nothing"
+    print(f"\nPARTIAL UPDATE: persisted: {done}; NOT persisted: {failed}.")
+    raise SystemExit(2)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -342,6 +483,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
                     help="create mode only")
     ap.add_argument("--dry-run", action="store_true", help="print what would be sent; do not import or contact W&B")
     ap.add_argument("--yes", action="store_true", help="update mode: apply the planned changes")
+    ap.add_argument("--summary-method", choices=("resume", "api"), default="resume",
+                    help="update mode: how summary keys are written. 'resume' = SDK "
+                         "wandb.init(resume='must') (default; same path as the original upload); "
+                         "'api' = Public API upsert (did not persist on our server, 2026-12-03)")
+    ap.add_argument("--verify-timeout", type=float, default=120.0,
+                    help="update mode: seconds to poll fresh reads for each write (default 120)")
+    ap.add_argument("--verify-interval", type=float, default=10.0,
+                    help="update mode: seconds between fresh reads (default 10)")
     ap.add_argument("--allow-duplicate-name", action="store_true",
                     help="create mode: create even if a run with this name exists (not recommended)")
     return ap
