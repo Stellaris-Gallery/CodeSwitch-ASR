@@ -4,7 +4,8 @@
 conversation.** COMP 395 (Deep Learning) final project, Occidental College, Fall 2026.
 
 > Status: Condition A (clean CS-Dialogue training) is implemented and GPU-validated.
-> Conditions A-noise and B are configuration-only and are not implemented or validated.
+> Condition A-noise (room tone + simulated reverb on training audio) is implemented but not yet trained.
+> Condition B is configuration-only and is not implemented or validated.
 
 ## Project summary
 
@@ -31,7 +32,7 @@ planned work; they are not results of the validated Condition A experiment.
 | `scripts/build_cs_dialogue_ctc.py` | Build the train-only CTC vocabulary and training manifest from a local CS-Dialogue copy |
 | `scripts/prepare_data.py` | Placeholder; automated downloading/preparation is not implemented |
 | `src/codeswitch_asr/data.py` | Common dataset format, text normalization, CTC vocabulary, conversation-level splits |
-| `src/codeswitch_asr/augment.py` | Audio augmentation helpers; not integrated into a supported training condition |
+| `src/codeswitch_asr/augment.py` | A-noise training augmentation: ESP32 room tone at a random SNR + pyroomacoustics reverb (`augment:` in `configs/data.yaml`) |
 | `src/codeswitch_asr/segment.py` | Align ESP32 and phone recordings; cut into utterances |
 | `src/codeswitch_asr/transcribe.py` | Zero-shot reference model; draft transcripts for manual correction |
 | `src/codeswitch_asr/finetune.py` | CTC fine-tuning (pretrained encoder + linear CTC head) with W&B logging |
@@ -70,9 +71,17 @@ uv run python scripts/build_cs_dialogue_ctc.py --dataset-root "$CS_DIALOGUE_ROOT
 uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_validated.yaml --dataset-root "$CS_DIALOGUE_ROOT" --device cuda --disable-wandb
 ```
 
-The validated config writes to `checkpoints/ft_cs_dialogue_validated`. Do not reuse this
-command to run A-noise or B: the training entry point explicitly rejects their training
-sets until those conditions are implemented.
+The validated config writes to `checkpoints/ft_cs_dialogue_validated`.
+
+A-noise uses the same settings plus training-audio augmentation. Copy `recordings/room_tone/`
+(from `scripts/prepare_ours.py`) to the repo first, listen to a preview, then train:
+
+```bash
+uv run python scripts/preview_augmentation.py --manifest data/cs_dialogue_pilot/manifest.csv -n 3
+uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_noise.yaml --dataset-root "$CS_DIALOGUE_ROOT" --device cuda
+```
+
+B is still rejected by the training entry point until private-data loading is implemented.
 
 Evaluate the official Public Test split only after selecting a checkpoint on development
 data. This is the verified interface; it does not perform training or select a checkpoint:
@@ -90,7 +99,7 @@ each fine-tuned condition is intended to start from the same pretrained encoder.
 |---|---|---|---|
 | Zero-shot reference | none (off-the-shelf ASR model) | `configs/eval_zeroshot.yaml` | Separate Whisper pipeline implemented; comparison not reported here |
 | A | CS-Dialogue public train (clean) | `configs/ft_cs_dialogue_validated.yaml` | Implemented and GPU-validated |
-| A-noise | CS-Dialogue public train with noise augmentation | `configs/ft_cs_dialogue_noise.yaml` | Not implemented or validated; rejected by training CLI |
+| A-noise | CS-Dialogue public train with noise augmentation | `configs/ft_cs_dialogue_noise.yaml` | Implemented; not yet trained. Needs `recordings/room_tone/` |
 | B | A-noise plus private training conversations | `configs/ft_cs_dialogue_noise_ours.yaml` | Not implemented or validated; rejected by training CLI |
 
 Condition A uses the official public development split for checkpoint selection and the
@@ -119,7 +128,7 @@ development split. Results from the GPU validation report:
 | Official Public Test (6,257 utterances) | 23.2746% |
 | Code-switching Public Test (MIX, 1,034 utterances) | 22.6935% |
 
-These are Condition A results only. A-noise and B have not been implemented or validated.
+These are Condition A results only. A-noise is implemented but not yet trained; B is not implemented.
 See [`docs/CTC_GPU_VALIDATION_REPORT.md`](docs/CTC_GPU_VALIDATION_REPORT.md) for
 configuration, methodology, subgroup results, and limitations.
 
