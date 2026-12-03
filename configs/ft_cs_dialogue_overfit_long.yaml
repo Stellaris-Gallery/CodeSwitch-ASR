@@ -12,7 +12,7 @@ eval_sets: [public_dev]
 final_eval_sets: []
 optimizer:
   name: adamw
-  lr: 1.0e-4                       # encoder (transformer) LR; replace with probe result
+  lr: 5.0e-5                       # encoder (transformer) LR; replace with probe result
   head_lr: 1.0e-3                  # fresh 2,951-way CTC head; replace with probe result
 batch_size: 8
 epochs: 250
