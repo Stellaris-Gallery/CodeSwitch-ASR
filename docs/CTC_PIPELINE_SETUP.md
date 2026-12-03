@@ -107,8 +107,11 @@ Each epoch reports and stores `epoch_train_seconds` and `dev_eval_seconds` in
 the model-selection Dev evaluation (the configured full Dev set or Dev subset).
 `time/epoch_minutes` is wall time from the beginning of training through the end
 of that Dev evaluation, so it includes both phases and loop overhead; it is not
-pure training time. It excludes later diagnostics, checkpoint writes, and final
-evaluation. W&B logs these three durations as `time/epoch_train_minutes`,
+pure training time. Live timing stops at the end of Dev evaluation and excludes
+checkpoint writes, later diagnostics, and final evaluation. By contrast,
+historical backfilled wall-clock durations are reconstructed from checkpoint
+timestamps and include checkpoint overhead as well as evaluation. W&B logs these
+three durations as `time/epoch_train_minutes`,
 `time/dev_eval_minutes`, and `time/epoch_minutes`. Training-step `train/*` metrics
 use `train/global_step`; Dev, timing, epoch loss, subset, CTC, and fixed-utterance
 metrics use `epoch`, allowing epoch curves to be compared across conditions.

@@ -1511,6 +1511,8 @@ def main(argv: list[str] | None = None) -> None:
         argv = ["train", *argv]
 
     args = build_parser().parse_args(argv)
+    if args.command == "evaluate" and args.manifest is not None and args.wandb_run_id:
+        raise SystemExit("--wandb-run-id cannot be used with --manifest")
     if args.command == "evaluate" and args.manifest is not None:
         result = evaluate_manifest(
             args.checkpoint,
