@@ -87,9 +87,12 @@ uv run python -m codeswitch_asr.finetune evaluate `
 ```
 
 The 50-sample run records fixed-subset train loss/MER and the configured dev
-subset loss/MER in `validation_progress.json`. Full official dev is still
-evaluated for intermediate model selection and re-evaluated from the best
-checkpoint after training.
+subset loss/MER in `validation_progress.json`. When a dev subset is configured,
+intermediate model selection uses that subset (`selection_scope: dev_subset`);
+full official dev is evaluated only once, from the best checkpoint, after
+training (unless `skip_full_dev_evaluation: true`). Note the step budget:
+50 samples / batch 8 x 20 epochs = 140 optimizer steps, whatever `--max-steps`
+says above that.
 
 Use `--disable-wandb` for local-only runs or set `wandb.enabled: false` in the
 experiment YAML. Resume a previous run with
@@ -107,16 +110,24 @@ experiment YAML. Resume a previous run with
 `ctc_loss_reduction` is configurable and defaults to `sum` for existing
 configs. The small overfit profiles use `mean`:
 
-- `sum` accumulates the per-batch CTC loss scale across every target frame.
-- `mean` normalizes CTC loss by target lengths and can reduce batch-size/duration scaling.
+- `sum` adds the per-utterance negative log-likelihoods over the batch.
+- `mean` divides each utterance's NLL by its target length, then averages over the batch.
 
-This difference is not presented as a proven cause of blank collapse.
+The two differ by a per-batch scale factor. AdamW normalises each parameter's
+update by its running gradient RMS, so a constant loss scale has (almost) no
+effect on the updates; gradient clipping happens before that normalisation.
+A CPU A/B through `train()` gave near-identical curves (see
+`CLAUDE_DEBUG_REPORT.md`). This is therefore not expected to explain blank
+collapse. Evaluation losses are now reported per target token regardless of
+the training reduction.
 
 Training diagnostics are written to `validation_progress.json` and stdout:
 CTC input/target lengths, blank and nonblank frame counts, total/head gradient
 norms, finite/nonzero CTC-head gradients, and whether head parameters changed.
 
-Run the fresh 8-sample diagnosis (do not resume collapsed checkpoints):
+Run the fresh one-utterance diagnosis (do not resume collapsed checkpoints).
+Despite its name, `ft_cs_dialogue_tiny_overfit.yaml` selects ONE utterance, and
+runs 40 optimizer steps (one per epoch) regardless of `--max-steps`:
 
 ```powershell
 $env:CS_DIALOGUE_ROOT = "D:\Deeplearning Final Project\Datasets\CS-Dialogue"
@@ -139,6 +150,10 @@ uv run python -m codeswitch_asr.finetune train `
   --device cuda `
   --disable-wandb
 ```
+
+This also runs exactly 40 optimizer steps (one per epoch, 10 warmup).
+For step-budget experiments use `python -m codeswitch_asr.ctc_debug probe`
+(see `CLAUDE_DEBUG_REPORT.md`).
 
 The single-utterance profile initializes XLS-R from the pretrained encoder with
 a fresh CTC head, disables SpecAugment/dropout/layerdrop, uses constant learning

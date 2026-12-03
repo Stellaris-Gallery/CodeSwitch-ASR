@@ -193,6 +193,35 @@ def should_save_sparse_checkpoint(
     return epoch_number % interval == 0 or scheduled_epochs == epoch_number
 
 
+def per_utterance_ctc_losses(
+    logits: torch.Tensor,
+    labels: torch.Tensor,
+    output_lengths: torch.Tensor,
+    blank_id: int,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Return (summed negative log-likelihood per utterance, target lengths).
+
+    Computed in float32 independently of ``config.ctc_loss_reduction`` so that
+    evaluation losses are comparable across batch sizes and across runs that
+    trained with ``sum`` or ``mean``.  Infeasible targets give ``inf`` here;
+    callers decide how to report them.
+    """
+    labels_mask = (labels != -100) & (labels != blank_id)
+    target_lengths = labels_mask.sum(-1)
+    log_probs = torch.log_softmax(logits.float(), dim=-1).transpose(0, 1)
+    with torch.backends.cudnn.flags(enabled=False):
+        losses = torch.nn.functional.ctc_loss(
+            log_probs,
+            labels.masked_select(labels_mask),
+            output_lengths.to(torch.long),
+            target_lengths,
+            blank=blank_id,
+            reduction="none",
+            zero_infinity=False,
+        )
+    return losses, target_lengths
+
+
 def evaluate(
     model,
     dataloader,
@@ -201,10 +230,20 @@ def evaluate(
     *,
     mixed_precision: str = "fp32",
 ) -> dict[str, Any]:
-    """Evaluate CTC loss and corpus-level MER on a single official split."""
+    """Evaluate CTC loss and corpus-level MER on a single official split.
+
+    ``loss`` is the mean over utterances of (utterance NLL / target length),
+    i.e. Hugging Face's ``mean`` reduction, regardless of the reduction used for
+    training. ``loss_per_utterance`` is the mean summed NLL per utterance.
+    Utterances whose target cannot be aligned (too few frames) are counted in
+    ``ctc_infeasible_count`` and excluded from both loss averages.
+    """
     model.eval()
-    loss_sum = 0.0
+    per_token_sum = 0.0
+    per_utterance_sum = 0.0
     sample_count = 0
+    infeasible_count = 0
+    blank_id = processor.tokenizer.pad_token_id
     refs: list[str] = []
     hyps: list[str] = []
     groups: list[str] = []
@@ -223,13 +262,27 @@ def evaluate(
                     output = model(**batch)
             else:
                 output = model(**batch)
-            loss_sum += float(output.loss.detach().cpu()) * batch["input_values"].size(0)
-            sample_count += batch["input_values"].size(0)
 
-            output_lengths = None
             if batch.get("attention_mask") is not None:
                 input_lengths = batch["attention_mask"].sum(dim=-1)
-                output_lengths = model._get_feat_extract_output_lengths(input_lengths)
+            else:
+                input_lengths = torch.full(
+                    (batch["input_values"].size(0),),
+                    batch["input_values"].size(-1),
+                    dtype=torch.long,
+                    device=device,
+                )
+            output_lengths = model._get_feat_extract_output_lengths(input_lengths)
+            losses, target_lengths = per_utterance_ctc_losses(
+                output.logits, batch["labels"], output_lengths, blank_id
+            )
+            finite = torch.isfinite(losses)
+            infeasible_count += int((~finite).sum())
+            per_utterance_sum += float(losses[finite].sum().cpu())
+            per_token_sum += float(
+                (losses[finite] / target_lengths[finite].clamp(min=1)).sum().cpu()
+            )
+            sample_count += int(finite.sum())
             decoded = greedy_ctc_decode_with_stats(
                 output.logits,
                 processor,
@@ -249,7 +302,9 @@ def evaluate(
         refs, hyps, ["ALL"] * len(refs)
     )
     return {
-        "loss": loss_sum / max(sample_count, 1),
+        "loss": per_token_sum / max(sample_count, 1),
+        "loss_per_utterance": per_utterance_sum / max(sample_count, 1),
+        "ctc_infeasible_count": infeasible_count,
         "mer": mer["ALL"]["mer"],
         "groups": mer,
         "unknown_token_count": unknown_token_count,
@@ -298,8 +353,15 @@ def ctc_diagnostics(
     logits: torch.Tensor,
     batch: dict[str, torch.Tensor],
     blank_id: int,
+    delimiter_id: int | None = None,
 ) -> dict[str, Any]:
-    """Report CTC frame, target, and blank-collapse diagnostics."""
+    """Report CTC frame, target, and blank-collapse diagnostics.
+
+    ``nonblank_prediction_counts`` includes the word delimiter ``|``; pass
+    ``delimiter_id`` to also get ``delimiter_prediction_counts``, because a
+    hypothesis made only of ``|`` frames decodes to an empty string exactly like
+    an all-blank one.
+    """
     predictions = logits.argmax(dim=-1)
     if batch.get("attention_mask") is not None:
         input_lengths = batch["attention_mask"].sum(dim=-1)
@@ -324,9 +386,28 @@ def ctc_diagnostics(
         blank_ratios.append(blanks / frame_count if frame_count else 0.0)
 
     target_lengths = (batch["labels"] != -100).sum(dim=-1).detach().cpu()
+    # Minimum frames CTC needs: one per label plus a blank between repeated labels.
+    # With ctc_zero_infinity=True an infeasible sample silently contributes zero
+    # loss and zero gradient, so count them explicitly.
+    min_frames: list[int] = []
+    for row in batch["labels"].detach().cpu().tolist():
+        row = [value for value in row if value != -100]
+        min_frames.append(len(row) + sum(1 for a, b in zip(row, row[1:]) if a == b))
+    infeasible = sum(
+        1 for need, have in zip(min_frames, output_lengths_cpu.tolist()) if need > int(have)
+    )
+    result: dict[str, Any] = {}
+    if delimiter_id is not None:
+        result["delimiter_prediction_counts"] = [
+            int((predictions[row_index, :int(frames)] == delimiter_id).sum().cpu())
+            for row_index, frames in enumerate(output_lengths_cpu.tolist())
+        ]
     return {
+        **result,
         "ctc_input_lengths": [int(value) for value in output_lengths_cpu.tolist()],
         "ctc_target_lengths": [int(value) for value in target_lengths.tolist()],
+        "ctc_min_frames_needed": min_frames,
+        "ctc_infeasible_count": infeasible,
         "blank_prediction_ratio_mean": float(sum(blank_ratios) / max(len(blank_ratios), 1)),
         "blank_prediction_counts": [int(value) for value in blank_counts.tolist()],
         "nonblank_prediction_counts": [int(value) for value in nonblank_counts.tolist()],
@@ -378,9 +459,15 @@ def fixed_utterance_diagnostics(
     record,
     collator,
     device: torch.device,
+    *,
+    delimiter_policy: str = "all",
 ) -> dict[str, Any]:
-    """Measure CTC loss, MER, decoding, and blank probabilities for one fixed utterance."""
-    dataset = CSDialogueCTCDataset([record], processor)
+    """Measure CTC loss, MER, decoding, and blank probabilities for one fixed utterance.
+
+    ``ctc_loss`` uses the model's configured reduction (per-token for ``mean``,
+    per-utterance for ``sum``); ``ctc_loss_per_token`` is always per token.
+    """
+    dataset = CSDialogueCTCDataset([record], processor, delimiter_policy=delimiter_policy)
     batch = collator([dataset[0]])
     batch = {key: value.to(device) for key, value in batch.items()}
     model.eval()
@@ -400,6 +487,14 @@ def fixed_utterance_diagnostics(
         mean_blank_probability = float(
             probabilities[0, :length, blank_id].mean().cpu()
         ) if length else 0.0
+        delimiter_id = processor.tokenizer.convert_tokens_to_ids(
+            processor.tokenizer.word_delimiter_token
+        )
+        delimiter_top1_frames = int((frame_predictions == delimiter_id).sum().cpu())
+        losses, target_lengths = per_utterance_ctc_losses(
+            logits, batch["labels"], output_lengths, blank_id
+        )
+        loss_per_token = float(losses[0].cpu()) / max(int(target_lengths[0]), 1)
         decoded = greedy_ctc_decode_with_stats(
             logits, processor, output_lengths=output_lengths
         )["hypotheses"][0]
@@ -412,8 +507,10 @@ def fixed_utterance_diagnostics(
         "reference": record.text,
         "decoded": decoded,
         "ctc_loss": float(output.loss.detach().cpu()),
+        "ctc_loss_per_token": loss_per_token,
         "mer": mer,
         "blank_top1_ratio": blank_top1_ratio,
+        "delimiter_top1_frames": delimiter_top1_frames,
         "mean_blank_probability": mean_blank_probability,
         "unknown_token_count": decoded.count("[UNK]"),
     }
@@ -521,8 +618,13 @@ def train(
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return plan
     processor = build_processor(vocab_path, config["base_model"])
-    train_dataset = CSDialogueCTCDataset(train_records, processor)
-    dev_dataset = CSDialogueCTCDataset(dev_records, processor, allow_oov=True)
+    delimiter_policy = str(config.get("ctc_delimiter_policy", "all"))
+    train_dataset = CSDialogueCTCDataset(
+        train_records, processor, delimiter_policy=delimiter_policy
+    )
+    dev_dataset = CSDialogueCTCDataset(
+        dev_records, processor, allow_oov=True, delimiter_policy=delimiter_policy
+    )
     collator = CTCDataCollator(processor)
 
     batch_size = int(config.get("batch_size", 8))
@@ -556,7 +658,9 @@ def train(
 
     train_subset_dataloader = None
     if max_train_samples is not None:
-        train_subset_dataset = CSDialogueCTCDataset(train_records, processor)
+        train_subset_dataset = CSDialogueCTCDataset(
+            train_records, processor, delimiter_policy=delimiter_policy
+        )
 
         def train_subset_collate(features):
             batch = collator(features)
@@ -579,7 +683,8 @@ def train(
     dev_subset_dataloader = None
     if dev_subset_samples is not None:
         dev_subset_dataset = CSDialogueCTCDataset(
-            dev_records[:dev_subset_samples], processor, allow_oov=True
+            dev_records[:dev_subset_samples], processor, allow_oov=True,
+            delimiter_policy=delimiter_policy,
         )
 
         def dev_subset_collate(features):
@@ -636,7 +741,17 @@ def train(
 
     optimizer_config = config.get("optimizer", {})
     learning_rate = float(optimizer_config.get("lr", 1e-4))
-    optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
+    head_lr = optimizer_config.get("head_lr")
+    if head_lr is None:
+        optimizer = torch.optim.AdamW(model.parameters(), lr=learning_rate)
+    else:
+        # Optional: a separate learning rate for the freshly initialised CTC head.
+        head_ids = {id(parameter) for parameter in model.lm_head.parameters()}
+        optimizer = torch.optim.AdamW([
+            {"params": list(model.lm_head.parameters()), "lr": float(head_lr)},
+            {"params": [p for p in model.parameters() if id(p) not in head_ids],
+             "lr": learning_rate},
+        ])
 
     epochs = int(config.get("epochs", 5))
     accumulation = int(config.get("gradient_accumulation_steps", 1))
@@ -760,7 +875,10 @@ def train(
 
             scaler.scale(loss).backward()
             diagnostics_last = ctc_diagnostics(
-                model, output.logits, batch, processor.tokenizer.pad_token_id
+                model, output.logits, batch, processor.tokenizer.pad_token_id,
+                delimiter_id=processor.tokenizer.convert_tokens_to_ids(
+                    processor.tokenizer.word_delimiter_token
+                ),
             )
             diagnostics_last.update(gradient_diagnostics(model))
             diagnostics_last["ctc_loss_reduction"] = ctc_loss_reduction
@@ -837,11 +955,15 @@ def train(
         fixed_sample_result = None
         if fixed_diagnostic_record is not None:
             fixed_sample_result = fixed_utterance_diagnostics(
-                model, processor, fixed_diagnostic_record, collator, device
+                model, processor, fixed_diagnostic_record, collator, device,
+                delimiter_policy=delimiter_policy,
             )
         train_epoch_loss = epoch_loss_sum / max(epoch_micro_batches, 1)
+        # dev_result is the dev SUBSET when one is configured, else full dev.
+        dev_scope = "dev_subset" if dev_subset_result is not None else "dev_full"
         print(
             f"epoch={epoch + 1} train_loss={train_epoch_loss:.6f} "
+            f"selection_scope={dev_scope} "
             f"dev_loss={dev_result['loss']:.6f} "
             f"dev_mer={dev_result['mer']:.6f}"
         )
@@ -853,9 +975,14 @@ def train(
         history_row: dict[str, Any] = {
             "epoch": epoch + 1,
             "train_epoch_loss": train_epoch_loss,
-            "dev_full_loss": dev_result["loss"],
-            "dev_full_mer": dev_result["mer"],
+            "ctc_loss_reduction": ctc_loss_reduction,
+            "dev_selection_scope": dev_scope,
+            "dev_selection_loss": dev_result["loss"],
+            "dev_selection_mer": dev_result["mer"],
         }
+        if dev_scope == "dev_full":
+            history_row["dev_full_loss"] = dev_result["loss"]
+            history_row["dev_full_mer"] = dev_result["mer"]
         if diagnostics_last is not None:
             history_row["ctc_diagnostics"] = diagnostics_last
         if fixed_sample_result is not None:

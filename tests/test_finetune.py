@@ -190,7 +190,7 @@ def test_sparse_checkpoint_schedule():
 
 def test_fixed_utterance_tracking(monkeypatch, tmp_path):
     class FakeDataset:
-        def __init__(self, records, processor):
+        def __init__(self, records, processor, **kwargs):
             pass
 
         def __getitem__(self, index):
@@ -202,9 +202,9 @@ def test_fixed_utterance_tracking(monkeypatch, tmp_path):
     class FakeOutput:
         loss = torch.tensor(1.25)
         logits = torch.tensor([[
-            [0.0, 10.0, 0.0],
-            [0.0, 10.0, 0.0],
-            [10.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0, 0.0],
+            [0.0, 10.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0, 0.0],
         ]])
 
     class FakeModel:

@@ -1,0 +1,39 @@
+# Stage-3 overfit check through the full train() loop (docs/CLAUDE_DEBUG_REPORT.md).
+# Run ONLY after the ctc_debug probe has shown the single-utterance and
+# 8-utterance probes reach MER 0; copy the winning lr/head_lr into this file.
+# Invoke with --max-train-samples 50: 50 samples / batch 8 = 7 optimizer steps
+# per epoch, so 250 epochs = 1,750 steps at a constant LR after warmup.
+run_name: ft_cs_dialogue_overfit_long
+data_config: configs/data.yaml
+base_model: facebook/wav2vec2-xls-r-300m
+head: ctc
+train_sets: [public_train]
+eval_sets: [public_dev]
+final_eval_sets: []
+optimizer:
+  name: adamw
+  lr: 1.0e-4                       # encoder (transformer) LR; replace with probe result
+  head_lr: 1.0e-3                  # fresh 2,951-way CTC head; replace with probe result
+batch_size: 8
+epochs: 250
+seed: 0
+output_dir: checkpoints/ft_cs_dialogue_overfit_long
+gradient_accumulation_steps: 1
+warmup_steps: 50
+scheduler: constant_with_warmup
+mixed_precision: bf16
+ctc_loss_reduction: mean
+ctc_delimiter_policy: all          # set to latin_only only if the probe ablation favours it
+require_fresh_checkpoint: true
+freeze_feature_encoder: true
+feature_encoder_unfreeze_epoch: null
+max_grad_norm: 1.0
+dataloader_num_workers: 0
+dev_subset_samples: 50             # selection metric is the dev SUBSET in this profile
+checkpoint_save_interval_epochs: 1000
+skip_full_dev_evaluation: true
+diagnostic_disable_specaugment_dropout: true
+wandb:
+  project: codeswitch-asr
+  enabled: true
+  mode: online

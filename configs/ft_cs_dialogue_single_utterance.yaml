@@ -1,4 +1,9 @@
 # Exact one-utterance CTC convergence diagnostic.
+# NOTE (see docs/CLAUDE_DEBUG_REPORT.md): one utterance with batch_size 1 is ONE
+# optimizer step per epoch, so this profile runs exactly `epochs` = 40 optimizer
+# steps (10 of them warmup); --max-steps can only lower that, never raise it.
+# It also evaluates the dev subset every epoch. For step-budget questions use
+# `python -m codeswitch_asr.ctc_debug probe` instead.
 run_name: ft_cs_dialogue_single_utterance
 data_config: configs/data.yaml
 base_model: facebook/wav2vec2-xls-r-300m

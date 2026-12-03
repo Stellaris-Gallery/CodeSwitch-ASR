@@ -1,4 +1,6 @@
-# 8-sample CTC convergence diagnosis. Starts only from pretrained XLS-R.
+# ONE-utterance CTC diagnosis (diagnostic_utterance_id + train_sample_limit: 1),
+# despite its earlier "8-sample" label. 40 epochs = 40 optimizer steps.
+# Starts only from pretrained XLS-R.
 run_name: ft_cs_dialogue_tiny_overfit
 data_config: configs/data.yaml
 base_model: facebook/wav2vec2-xls-r-300m
