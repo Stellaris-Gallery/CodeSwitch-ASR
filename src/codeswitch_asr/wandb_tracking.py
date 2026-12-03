@@ -22,10 +22,14 @@ Timing keys (minutes; logged once per epoch against ``epoch``)
                                   training, Dev evaluation, optional train-subset and
                                   fixed-utterance diagnostics, and checkpoint writing.
 
-``time/epoch_minutes`` deliberately ends after checkpoint writing so its boundaries match the
-interval between two consecutive ``epoch-N/training_state.pt`` files, which is how Condition A's
-historical timings were reconstructed. The *measurement method* still differs (``perf_counter``
-versus file modification times), so every run records ``time/timing_source`` in its summary.
+``time/epoch_minutes`` deliberately ends after checkpoint writing so that it is *approximately
+comparable* to the historical Condition A timings, which are intervals between consecutive
+``epoch-N/training_state.pt`` modification times. The two are not identical. The historical
+interval also contains the inter-epoch work that falls outside the live boundaries: writing
+``validation_progress.json``, console output, the step between the end of one epoch's save and
+the next epoch's ``perf_counter`` start, and file-system timestamp granularity. The measurement
+method differs too (``perf_counter`` vs file mtimes), so every run records
+``time/timing_source`` in its summary.
 """
 
 from __future__ import annotations

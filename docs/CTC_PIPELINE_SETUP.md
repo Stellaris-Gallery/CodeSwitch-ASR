@@ -109,9 +109,15 @@ their training sets). The reported Condition A result comes from
 ### Condition A is already in W&B — do not retrain or re-upload it
 
 Condition A was trained with W&B disabled and later backfilled as run `A_clean`, ID
-`2mwhcmeh`. **Keep that run.** Do not create a second backfill. To align its metadata with
-A-noise/B (group `condition-comparison`, tags `A` + `backfilled`, summary keys below), update it
-in place:
+`2mwhcmeh`. **Keep that run.** Do not create a second backfill. Its metadata is aligned with
+A-noise/B in place.
+
+**State of A_clean (2026-12-03, workstation validation):**
+- Group `condition-comparison` and tag `A` persisted.
+- The summary changes did **not** persist. They were written through the Public API, and the
+  old script then "confirmed" them from a cached object.
+- The next update therefore only needs to write the summary keys.
+- W&B UI and history checks are still pending.
 
 ```powershell
 # 1) fully local: prints the planned history/summary, never imports or contacts W&B
@@ -124,20 +130,46 @@ uv run python scripts/wandb_backfill_run.py `
   --run-id 2mwhcmeh --name A_clean `
   --run-dir checkpoints/ft_cs_dialogue_validated `
   --test-json checkpoints/A_clean_public_test_metrics.json
-# 3) apply the diff (one Public API write); running it again changes nothing
+# 3) only after the preview is approved: apply, then verify with fresh reads
 uv run python scripts/wandb_backfill_run.py `
   --run-id 2mwhcmeh --name A_clean `
   --run-dir checkpoints/ft_cs_dialogue_validated `
   --test-json checkpoints/A_clean_public_test_metrics.json --yes
+echo "exit code: $LASTEXITCODE"   # 0 = everything verified; 2 = partial update
+# 4) independent check in a NEW process: must print "Existing run already matches"
+uv run python scripts/wandb_backfill_run.py `
+  --run-id 2mwhcmeh --name A_clean `
+  --run-dir checkpoints/ft_cs_dialogue_validated `
+  --test-json checkpoints/A_clean_public_test_metrics.json
 ```
 
-The update uses the W&B Public API (`wandb.Api().run(...)`, `run.update()`), never
-`wandb.init`, so it cannot create a run and appends no history. It only adds tags (never
-removes), sets the group, sets summary keys, and removes `time/total_minutes` if a previous
-backfill wrote it for an incomplete set of epochs. It aborts if the run does not exist or if
-its name is not `A_clean`. **Limitation:** W&B cannot rewrite history that was already
-logged. A_clean's existing `time/epoch_minutes` curve stays as uploaded; its meaning is
-recorded in the summary key `time/timing_source = checkpoint_mtime_interval`.
+How `--yes` writes:
+- **Never creates a run, never appends history.** It aborts if the run does not exist or is
+  not named `A_clean`.
+- **Two separate writes**, because W&B has no atomic update of run fields plus summary, and
+  only outstanding differences are written:
+  1. group/tags through the Public API (`run.update()`; tags are only added);
+  2. summary keys through `--summary-method resume` (default). This is an SDK
+     `wandb.init(id="2mwhcmeh", resume="must")` that edits the summary and finishes. It is the
+     same path that stored A_clean's original summary, and it fails instead of creating a run.
+     It makes no `log()` call; stats, console, code and git capture are off.
+- **Side effect of `resume`:** the run's state goes back to running and then finished, and W&B
+  runtime bookkeeping keys may change.
+- `--summary-method api` uses the Public API summary upsert. W&B accepted that upsert on
+  2026-12-03, but a fresh read did not show it, so `api` is not the default.
+
+Verification and failure reporting:
+- **Fresh reads.** After each write, the script re-reads the run with a new `wandb.Api()`;
+  `Api.run()` caches Run objects, and that cache caused the earlier false confirmation.
+- **Polling.** It polls up to `--verify-timeout` (default 120 s) and prints every
+  observation. "persisted after N s" means a backend delay; "NOT persisted after 120 s" means
+  the write did not persist.
+- **Exit status.** Any partial result is printed as `PARTIAL UPDATE` and the script exits
+  with status 2.
+
+**Limitation:** W&B cannot rewrite history that was already logged. A_clean's existing
+`time/epoch_minutes` curve stays as uploaded; its meaning is recorded in the summary key
+`time/timing_source = checkpoint_mtime_interval`.
 
 Without `--run-id` the script creates a new run instead; it refuses when a run with the same
 `--name` already exists in the project. That mode is only for runs that were never uploaded.
@@ -165,29 +197,41 @@ minutes), measured with `time.perf_counter()` and a CUDA synchronize at each bou
 | `dev_eval_seconds` / `time/dev_eval_minutes` | after training | after model-selection Dev evaluation | full Dev, or the Dev subset when configured |
 | `epoch_seconds` / `time/epoch_minutes` | top of the epoch's training loop | after this epoch's checkpoint writes | everything above + train-subset/fixed-utterance diagnostics + `best`/`epoch-N` checkpoint writes |
 
-Pure training time is `time/epoch_train_minutes`; `time/epoch_minutes` is total epoch wall
-clock. The final full-Dev evaluation of the best checkpoint, model loading and data setup are
-outside every epoch. After `--resume-from-checkpoint`, earlier epochs were not timed by the
-new process, so the total is labelled partial.
+- **Which key to read:** pure training time is `time/epoch_train_minutes`;
+  `time/epoch_minutes` is total epoch wall clock.
+- **Outside every epoch:** the final full-Dev evaluation of the best checkpoint, model loading
+  and data setup.
+- **After `--resume-from-checkpoint`:** the new process did not time the earlier epochs, so
+  the total is labelled partial.
 
-**Historical Condition A timing is a different measurement.** It was reconstructed from the
-modification times of consecutive `epoch-N/training_state.pt` files. That interval has the same
-*boundaries* as the new `time/epoch_minutes` (one checkpoint write to the next, so it includes
-Dev evaluation, diagnostics and checkpoint overhead), but it is not a `perf_counter`
-measurement, and it cannot be split into training and Dev time:
+**Historical Condition A timing is a different measurement and only approximately comparable.**
+It was reconstructed from the modification times of consecutive `epoch-N/training_state.pt`
+files:
+- **What it includes:** Dev evaluation, diagnostics and checkpoint overhead, like
+  `time/epoch_minutes`.
+- **What it also contains** that live `perf_counter` timing leaves out: writing
+  `validation_progress.json`, console output, the gap between one epoch's save and the next
+  epoch's start, and file-system timestamp granularity.
+- **What it cannot give:** a split into training and Dev time.
+- **Zero or negative intervals:** these come from reordered timestamps. They are marked
+  unavailable together with the intervals that share their endpoints, and a warning is printed.
+
+Values recorded by the workstation run (2026-12-03, Issue #16 lists them rounded to 0.1):
 
 | Epoch | Checkpoint-to-checkpoint minutes |
 |---|---:|
 | 1 | unavailable (no previous checkpoint) |
-| 2 | 28.7 |
-| 3 | 28.9 |
-| 4 | 29.1 |
-| 5 | 28.4 |
+| 2 | 28.73 |
+| 3 | 28.93 |
+| 4 | 29.11 |
+| 5 | 28.37 |
 
-Mean over the four timed epochs: 28.775 min. `115.1` min is a **partial** total for epochs 2–5
-only, not the total training time. Epoch 1 is not estimated. `time/epoch_train_minutes` and
-`time/dev_eval_minutes` are absent for A. When comparing A with A-noise/B, compare
-`time/epoch_minutes` only, and read A's values as approximate.
+- **Mean over the four timed epochs:** 28.785 min.
+- **115.14 min is a partial total** for epochs 2–5 only, not the total training time. Epoch 1
+  is not estimated.
+- **Missing keys:** `time/epoch_train_minutes` and `time/dev_eval_minutes` do not exist for A.
+- **Comparing with A-noise/B:** use `time/epoch_minutes` only, and treat A's values as
+  approximate.
 
 ### Public Test metrics
 

@@ -1093,8 +1093,8 @@ def train(
                 optimizer, scheduler, epoch, global_step, best_mer, best_loss,
             )
 
-        # Full epoch wall clock ends after this epoch's checkpoint writes, matching the
-        # checkpoint-to-checkpoint interval used for historical (backfilled) timings.
+        # Full epoch wall clock ends after this epoch's checkpoint writes, so it is approximately
+        # comparable to the historical checkpoint-to-checkpoint intervals (see wandb_tracking).
         _synchronize(device)
         epoch_seconds = time.perf_counter() - epoch_start_time
         history_row["epoch_seconds"] = epoch_seconds
@@ -1215,10 +1215,10 @@ def evaluate_public_test(
     if not checkpoint.is_dir():
         raise ValueError(f"Checkpoint directory not found: {checkpoint}")
     metrics_dir = Path(output_dir) if output_dir is not None else checkpoint.parent
-    if metrics_dir.resolve() == checkpoint.resolve():
+    if metrics_dir.resolve().is_relative_to(checkpoint.resolve()):
         raise ValueError(
-            "Refusing to write public_test_metrics.json inside the checkpoint folder; "
-            "choose another --output-dir"
+            "Refusing to write public_test_metrics.json inside the checkpoint folder "
+            f"({checkpoint}) or any folder below it; choose another --output-dir"
         )
     experiment_config = load_yaml_config(config_path)
     wandb_target = None

@@ -129,8 +129,8 @@ No W&B run is required for reproduction; W&B logging is disabled in the validate
 configuration. Condition A was uploaded afterwards from its saved logs as run `A_clean`
 (`codeswitch-asr/codeswitch-asr`, ID `2mwhcmeh`, group `condition-comparison`); keep that run
 and update it in place rather than re-uploading. Its per-epoch timing is reconstructed from
-checkpoint timestamps and is incomplete (epoch 1 unavailable; 115.1 min covers epochs 2–5
-only). A-noise and B will log to the same group once their augmentation and private-data
+checkpoint timestamps, is only approximately comparable to live timing, and is incomplete
+(epoch 1 unavailable; 115.14 min covers epochs 2–5 only). A-noise and B will log to the same group once their augmentation and private-data
 pipelines exist. See [`docs/CTC_PIPELINE_SETUP.md`](docs/CTC_PIPELINE_SETUP.md#wb-tracking-and-timing)
 for metric definitions, timing boundaries and the update command.
 

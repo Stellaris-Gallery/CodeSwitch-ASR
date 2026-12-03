@@ -133,6 +133,20 @@ def test_output_dir_redirects_metrics_for_frozen_copies(mocked_eval):
         run_eval(mocked_eval, output_dir=mocked_eval["checkpoint"])
 
 
+@pytest.mark.parametrize("below", ["eval", "a/b", "./x/../y"])
+def test_output_dir_below_checkpoint_is_rejected_before_evaluating(mocked_eval, below):
+    with pytest.raises(ValueError, match="or any folder below it"):
+        run_eval(mocked_eval, output_dir=mocked_eval["checkpoint"] / below)
+    assert mocked_eval["evaluated"]["count"] == 0
+    assert not any(mocked_eval["checkpoint"].rglob("public_test_metrics.json"))
+
+
+def test_output_dir_that_only_shares_a_name_prefix_is_allowed(mocked_eval):
+    sibling = mocked_eval["checkpoint"].parent / "best_eval"  # "best_eval" startswith "best"
+    run_eval(mocked_eval, output_dir=sibling)
+    assert (sibling / "public_test_metrics.json").is_file()
+
+
 def test_cli_passes_public_test_options_through(monkeypatch):
     captured = {}
     monkeypatch.setattr(finetune, "evaluate_public_test",
