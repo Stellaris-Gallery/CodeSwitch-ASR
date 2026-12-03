@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 import torch
+import yaml
 
 import codeswitch_asr.finetune as finetune_module
 
@@ -38,6 +39,94 @@ def test_training_config_loads_and_validates():
     assert config["train_sets"] == ["public_train"]
     assert config["eval_sets"] == ["public_dev"]
     assert config["wandb"]["project"] == "codeswitch-asr"
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "ft_cs_dialogue.yaml",
+        "ft_cs_dialogue_noise.yaml",
+        "ft_cs_dialogue_noise_ours.yaml",
+    ],
+)
+def test_experiment_configs_match_validated_training_settings(filename):
+    config_dir = Path(__file__).parents[1] / "configs"
+    reference = yaml.safe_load((config_dir / "ft_cs_dialogue_validated.yaml").read_text())
+    config = yaml.safe_load((config_dir / filename).read_text())
+    shared_keys = (
+        "data_config",
+        "base_model",
+        "head",
+        "eval_sets",
+        "final_eval_sets",
+        "optimizer",
+        "batch_size",
+        "epochs",
+        "seed",
+        "gradient_accumulation_steps",
+        "warmup_ratio",
+        "warmup_steps",
+        "scheduler",
+        "mixed_precision",
+        "ctc_loss_reduction",
+        "ctc_delimiter_policy",
+        "require_fresh_checkpoint",
+        "freeze_feature_encoder",
+        "feature_encoder_unfreeze_epoch",
+        "max_grad_norm",
+        "dataloader_num_workers",
+        "diagnostic_disable_specaugment_dropout",
+        "skip_full_dev_evaluation",
+        "checkpoint_save_interval_epochs",
+        "wandb",
+    )
+    assert {key: config[key] for key in shared_keys} == {
+        key: reference[key] for key in shared_keys
+    }
+    assert config["batch_size"] * config["gradient_accumulation_steps"] == 8
+
+
+@pytest.mark.parametrize(
+    ("filename", "run_name", "train_sets", "output_dir"),
+    [
+        (
+            "ft_cs_dialogue.yaml",
+            "ft_cs_dialogue",
+            ["public_train"],
+            "checkpoints/ft_cs_dialogue",
+        ),
+        (
+            "ft_cs_dialogue_noise.yaml",
+            "ft_cs_dialogue_noise",
+            ["public_train_noisy"],
+            "checkpoints/ft_cs_dialogue_noise",
+        ),
+        (
+            "ft_cs_dialogue_noise_ours.yaml",
+            "ft_cs_dialogue_noise_ours",
+            ["public_train_noisy", "ours_train"],
+            "checkpoints/ft_cs_dialogue_noise_ours",
+        ),
+    ],
+)
+def test_experiment_configs_preserve_condition_specific_values(
+    filename, run_name, train_sets, output_dir
+):
+    config_path = Path(__file__).parents[1] / "configs" / filename
+    config = yaml.safe_load(config_path.read_text())
+    assert config["run_name"] == run_name
+    assert config["train_sets"] == train_sets
+    assert config["output_dir"] == output_dir
+
+
+@pytest.mark.parametrize(
+    "filename", ["ft_cs_dialogue_noise.yaml", "ft_cs_dialogue_noise_ours.yaml"]
+)
+def test_unimplemented_experiment_configs_remain_rejected(filename):
+    config_path = Path(__file__).parents[1] / "configs" / filename
+    config = yaml.safe_load(config_path.read_text())
+    with pytest.raises(ValueError, match="not implemented"):
+        validate_train_sets(config["train_sets"])
 
 
 def test_overfit_config_uses_subset_and_sufficient_epochs():
@@ -125,11 +214,29 @@ def test_unsupported_training_sets_are_rejected(train_sets):
 
 def test_public_test_evaluation_is_a_separate_explicit_cli():
     args = build_parser().parse_args([
-        "evaluate", "--checkpoint", "checkpoints/ft_cs_dialogue/best",
-        "--split", "public_test",
+        "evaluate", "--checkpoint", "checkpoints/ft_cs_dialogue_validated/best",
+        "--config", "configs/ft_cs_dialogue_validated.yaml",
+        "--dataset-root", "/data/CS-Dialogue",
+        "--split", "public_test", "--batch-size", "4", "--device", "cuda",
+        "--mixed-precision", "bf16",
     ])
     assert args.command == "evaluate"
     assert args.split == "public_test"
+    assert args.batch_size == 4
+    assert args.device == "cuda"
+    assert args.mixed_precision == "bf16"
+
+
+def test_documented_condition_a_training_command_matches_cli():
+    args = build_parser().parse_args([
+        "train", "--config", "configs/ft_cs_dialogue_validated.yaml",
+        "--dataset-root", "/data/CS-Dialogue", "--device", "cuda",
+        "--disable-wandb",
+    ])
+    assert args.config == "configs/ft_cs_dialogue_validated.yaml"
+    assert args.dataset_root == Path("/data/CS-Dialogue")
+    assert args.device == "cuda"
+    assert args.disable_wandb
 
 
 def test_duration_limit_only_filters_training_records(tmp_path):
