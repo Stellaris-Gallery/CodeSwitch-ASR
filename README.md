@@ -4,8 +4,9 @@
 conversation.** COMP 395 (Deep Learning) final project, Occidental College, Fall 2026.
 
 > Status: Condition A (clean CS-Dialogue training) is implemented and GPU-validated.
-> Condition A-noise (room tone + simulated reverb on training audio) is implemented but not yet trained.
-> Condition B is configuration-only and is not implemented or validated.
+> Condition A-noise (room tone + simulated reverb on training audio) is implemented and trained (W&B run `luk6jqpk`).
+> Condition B (A-noise + our ESP32 training conversations) is implemented but not yet trained; it needs a
+> workstation dry run on the real private data before GPU training.
 
 ## Project summary
 
@@ -81,7 +82,19 @@ uv run python scripts/preview_augmentation.py --manifest data/cs_dialogue_pilot/
 uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_noise.yaml --dataset-root "$CS_DIALOGUE_ROOT" --device cuda
 ```
 
-B is still rejected by the training entry point until private-data loading is implemented.
+B adds the eligible utterances of our consented ESP32 **training** sessions
+(`recordings/ours/train_manifest.csv`, sessions 1-2) to the A-noise data. Room tone and reverb
+are applied to the public audio only; private audio is never augmented, never oversampled, and
+the test sessions (3-4) are read only to prove there is no overlap. Run the dry run first and
+read its `private_train` audit before training:
+
+```bash
+uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_noise_ours.yaml --dataset-root "$CS_DIALOGUE_ROOT" --device cuda --dry-run
+uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_noise_ours.yaml --dataset-root "$CS_DIALOGUE_ROOT" --device cuda
+```
+
+Windows PowerShell commands, the eligibility policy and the evaluation steps are in
+[`docs/CTC_PIPELINE_SETUP.md`](docs/CTC_PIPELINE_SETUP.md#condition-b-private-training-data).
 
 Evaluate the official Public Test split only after selecting a checkpoint on development
 data. This is the verified interface; it does not perform training or select a checkpoint:
@@ -92,15 +105,15 @@ uv run python -m codeswitch_asr.finetune evaluate --checkpoint checkpoints/ft_cs
 
 ## Experiments
 
-Condition A is implemented and validated. A-noise and B describe planned comparisons;
-each fine-tuned condition is intended to start from the same pretrained encoder.
+Condition A is implemented and validated; A-noise is trained; B is implemented, not yet trained.
+Every fine-tuned condition starts from the same pretrained encoder with a fresh CTC head.
 
 | Experiment | Training data | Config | Implementation / validation |
 |---|---|---|---|
 | Zero-shot reference | none (off-the-shelf ASR model) | `configs/eval_zeroshot.yaml` | Separate Whisper pipeline implemented; comparison not reported here |
 | A | CS-Dialogue public train (clean) | `configs/ft_cs_dialogue_validated.yaml` | Implemented and GPU-validated |
 | A-noise | CS-Dialogue public train with noise augmentation | `configs/ft_cs_dialogue_noise.yaml` | Implemented; not yet trained. Needs `recordings/room_tone/` |
-| B | A-noise plus private training conversations | `configs/ft_cs_dialogue_noise_ours.yaml` | Not implemented or validated; rejected by training CLI |
+| B | A-noise plus private training conversations | `configs/ft_cs_dialogue_noise_ours.yaml` | Implemented; not yet trained. Needs `recordings/ours/` + `recordings/room_tone/`; workstation dry run first |
 
 Condition A uses the official public development split for checkpoint selection and the
 official public test split for final evaluation. Private held-out recordings are planned,
@@ -113,8 +126,8 @@ Metric: MER (character-level for Mandarin, word-level for English).
   licensed CC BY-NC-SA 4.0; it is not stored here. The license is non-commercial and
   share-alike. See the dataset card for terms.
 - Our recordings are of real people and are **not** in this repository. They were made
-  with participants' consent (see `docs/recording_protocol.md`). Private-data training
-  (Condition B) is not implemented.
+  with participants' consent (see `docs/recording_protocol.md`). Condition B trains on the
+  training sessions only; the code logs counts and utterance ids, never audio or transcripts.
 
 ## Results summary
 
@@ -128,7 +141,7 @@ development split. Results from the GPU validation report:
 | Official Public Test (6,257 utterances) | 23.2746% |
 | Code-switching Public Test (MIX, 1,034 utterances) | 22.6935% |
 
-These are Condition A results only. A-noise is implemented but not yet trained; B is not implemented.
+These are Condition A results only. A-noise is trained (results in W&B); B is implemented but not yet trained.
 See [`docs/CTC_GPU_VALIDATION_REPORT.md`](docs/CTC_GPU_VALIDATION_REPORT.md) for
 configuration, methodology, subgroup results, and limitations.
 
@@ -139,8 +152,7 @@ configuration. Condition A was uploaded afterwards from its saved logs as run `A
 (`codeswitch-asr/codeswitch-asr`, ID `2mwhcmeh`, group `condition-comparison`); keep that run
 and update it in place rather than re-uploading. Its per-epoch timing is reconstructed from
 checkpoint timestamps, is only approximately comparable to live timing, and is incomplete
-(epoch 1 unavailable; 115.14 min covers epochs 2–5 only). A-noise and B will log to the same group once their augmentation and private-data
-pipelines exist. See [`docs/CTC_PIPELINE_SETUP.md`](docs/CTC_PIPELINE_SETUP.md#wb-tracking-and-timing)
+(epoch 1 unavailable; 115.14 min covers epochs 2–5 only). A-noise (run `luk6jqpk`) and B log live to the same group. See [`docs/CTC_PIPELINE_SETUP.md`](docs/CTC_PIPELINE_SETUP.md#wb-tracking-and-timing)
 for metric definitions, timing boundaries and the update command.
 
 ## AI usage log

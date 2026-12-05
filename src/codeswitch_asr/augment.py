@@ -125,6 +125,12 @@ def load_room_tone(settings: AugmentSettings) -> list[np.ndarray]:
             f"No room-tone WAVs matching {settings.room_tone_glob!r} in {settings.room_tone_dir}. "
             "Copy recordings/room_tone/ (from prepare_ours.py) to this machine first."
         )
+    leaked = [path.name for path in paths if "_test_" in path.name]
+    if leaked:
+        raise ValueError(
+            f"room_tone_glob {settings.room_tone_glob!r} matches test-session room tone {leaked}; "
+            "test sessions must never be used for augmentation"
+        )
     clips = [read_wav_mono(path) for path in paths]
     if any(len(clip) == 0 for clip in clips):
         raise ValueError("Empty room-tone file")

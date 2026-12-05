@@ -101,9 +101,9 @@ transcripts and prediction CSVs are never uploaded; manifest evaluation (`--mani
 local and rejects `--wandb-run-id`.
 
 `configs/ft_cs_dialogue.yaml`, `ft_cs_dialogue_noise.yaml` and `ft_cs_dialogue_noise_ours.yaml`
-carry the tags `A`, `A-noise` and `B`. **A-noise and B must wait** until the noise-augmentation
-and private-data pipelines are integrated and smoke-tested (the training CLI still rejects
-their training sets). The reported Condition A result comes from
+carry the tags `A`, `A-noise` and `B`. A-noise (#21) and B (#22) are implemented; B needs a
+workstation dry run on the real private data before GPU training (see
+[Condition B](#condition-b-private-training-data)). The reported Condition A result comes from
 `configs/ft_cs_dialogue_validated.yaml`, which is unchanged.
 
 ### Condition A is already in W&B — do not retrain or re-upload it
@@ -351,3 +351,54 @@ end. It records CTC loss, MER, greedy decoding, blank top-1 ratio, and mean blan
 probability for `ZH-CN_U0001_S0_103` in `validation_progress.json`.
 
 Do not commit any `.wav`, processed manifest, model weight, or HF cache to the public repository.
+
+
+## Condition B: private training data
+
+Config: `configs/ft_cs_dialogue_noise_ours.yaml` (`train_sets: [public_train_noisy, ours_train]`).
+Every hyperparameter equals A-noise; the run starts from the pretrained
+`facebook/wav2vec2-xls-r-300m` with a fresh CTC head (`require_fresh_checkpoint: true`), keeps
+the train-only 2,951-token vocabulary, and selects checkpoints on the full public dev MER only.
+
+**Inputs** (`ours:` in `configs/data.yaml`, paths relative to the repo root):
+`recordings/ours/train_manifest.csv` (sessions 1-2, used for training) and
+`recordings/ours/test_manifest.csv` (sessions 3-4, read only for the isolation checks).
+Both come from `scripts/prepare_ours.py` and are git-ignored.
+
+**Isolation (hard errors, never filters).** Training stops if a training row is not
+`split=train`, belongs to a non-training session, or shares a session, utterance id, audio
+path or audio content (SHA-256) with the test manifest; also if either manifest is missing or
+empty, a column is missing, an audio file is missing / not 16-kHz mono, or no row is eligible.
+`augment.load_room_tone` refuses test-session room tone.
+
+**Eligibility (per utterance, reported with ids):** `empty_target` (no MER tokens, e.g. only
+`<laugh>`), `unintelligible` (`**`), `oov` (a character outside the vocabulary; the vocabulary is
+never expanded and targets are never mapped to `[UNK]`), `ctc_infeasible` (target needs more
+CTC frames than the audio yields, using the model's feature-encoder geometry), `duration` (only
+if `max_train_duration_seconds` is set). Each eligible utterance is used once per epoch; no
+oversampling or weighting. Private audio is never augmented (`no_augment_ids`).
+
+**Audit:** the dry run prints public / private counts before and after filtering, exclusions
+by reason, OOV and CTC-feasibility statistics, isolation results, augmentation scope,
+initialization source and the model-selection set. Real runs also write
+`<output_dir>/private_train_report.json` (ids only, no transcripts) and log counts to W&B
+config (`train_composition`, `private_train`).
+
+### Windows PowerShell (workstation, repo root)
+
+```powershell
+# 1. Dry run on the real private data (no training, no files written). Read "private_train".
+uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_noise_ours.yaml --dataset-root "$env:CS_DIALOGUE_ROOT" --device cuda --dry-run
+
+# 2. Full training on GPU 0 (~2.5 h). Note the W&B run id it prints.
+$env:CUDA_VISIBLE_DEVICES = "0"
+uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_noise_ours.yaml --dataset-root "$env:CS_DIALOGUE_ROOT" --device cuda
+
+# 3. Public Test, written into the B run
+uv run python -m codeswitch_asr.finetune evaluate --checkpoint checkpoints/ft_cs_dialogue_noise_ours/best --config configs/ft_cs_dialogue_noise_ours.yaml --split public_test --batch-size 4 --device cuda --mixed-precision bf16 --wandb-run-id <RUN_ID>
+
+# 4. Own ESP32 test set (local results; --manifest does not take --wandb-run-id)
+uv run python -m codeswitch_asr.finetune evaluate --checkpoint checkpoints/ft_cs_dialogue_noise_ours/best --config configs/ft_cs_dialogue_noise_ours.yaml --manifest recordings/ours/test_manifest.csv --device cuda --batch-size 4
+```
+Step 4 writes `outputs/eval/ft_cs_dialogue_noise_ours_best__test_manifest/metrics.json`; copy its
+numbers into the B run's summary (`ours_test/*`) the same way as for A and A-noise.
