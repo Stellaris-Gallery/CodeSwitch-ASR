@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Python CPU Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    env:
+      WANDB_MODE: disabled
+      CUDA_VISIBLE_DEVICES: ""
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libsndfile1
+
+      - name: Install CPU dependencies
+        run: |
+          uv venv --python 3.12
+          # Ignore workstation-specific CUDA sources for this CI environment.
+          uv pip install --no-sources --torch-backend=cpu -e . pytest
+
+      - name: Verify CPU environment
+        run: |
+          .venv/bin/python -c "import torch; print(torch.__version__); assert torch.version.cuda is None; assert not torch.cuda.is_available()"
+
+      - name: Run regression tests
+        run: .venv/bin/python -m pytest -q
