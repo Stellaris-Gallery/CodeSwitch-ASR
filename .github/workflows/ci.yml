@@ -42,11 +42,12 @@ jobs:
       - name: Install CPU dependencies
         run: |
           uv venv --python 3.12
-          uv pip install --torch-backend=cpu -e . pytest
+          # Ignore workstation-specific CUDA sources for this CI environment.
+          uv pip install --no-sources --torch-backend=cpu -e . pytest
 
       - name: Verify CPU environment
         run: |
-          uv run --no-sync python -c "import torch; print(torch.__version__); assert torch.version.cuda is None"
+          .venv/bin/python -c "import torch; print(torch.__version__); assert torch.version.cuda is None; assert not torch.cuda.is_available()"
 
       - name: Run regression tests
-        run: uv run --no-sync python -m pytest -q
+        run: .venv/bin/python -m pytest -q
