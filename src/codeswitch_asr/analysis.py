@@ -8,6 +8,8 @@ Everything here works on SAVED predictions (no model, no GPU):
 2. Paired bootstrap over utterances: resample the SAME utterances for two conditions and
    look at the distribution of MER(cond1) - MER(cond2). Utterances from one conversation
    are not independent, so these intervals are, if anything, a little too narrow.
+   A paired CLUSTER bootstrap (resample whole groups, the same groups for both
+   conditions) is the sensitivity check; it is only reliable with enough groups.
 3. Switch-point error rate: a switch point is a boundary between a Chinese token and an
    English token in the REFERENCE. Every reference error (substitution / deletion) is
    charged to its reference token; an insertion is charged to the gap where it happened.
@@ -236,3 +238,41 @@ def paired_bootstrap(errors_a: np.ndarray, errors_b: np.ndarray, tokens: np.ndar
             "utts_a_better": int(np.sum(errors_a < errors_b)),
             "utts_b_better": int(np.sum(errors_a > errors_b)),
             "utts_tied": int(np.sum(errors_a == errors_b))}
+
+
+MIN_RELIABLE_GROUPS = 10
+
+
+def cluster_bootstrap_weights(groups: list[str], n_boot: int, seed: int) -> tuple[np.ndarray, int]:
+    """(n_boot, n_items) weights that resample whole GROUPS with replacement.
+
+    Every item gets the count of its group, so items of one group always move together,
+    and passing the same weights to both conditions keeps the comparison paired.
+    Returns (weights, number of groups).
+    """
+    labels = sorted(set(groups))
+    index = {label: k for k, label in enumerate(labels)}
+    member = np.array([index[g] for g in groups])
+    rng = np.random.default_rng(seed)
+    group_counts = rng.multinomial(len(labels), np.full(len(labels), 1.0 / len(labels)), size=n_boot)
+    return group_counts[:, member], len(labels)
+
+
+def contiguous_blocks(rows: list[dict[str, str]], block_size: int,
+                      session_key: str = "session", order_key: str = "start") -> list[str]:
+    """Group label per row: consecutive runs of `block_size` utterances within a session,
+    in time order. Neighbouring utterances of one conversation share speakers, topic and
+    acoustics, so a block bootstrap captures that local dependence (not the whole
+    conversation's)."""
+    if block_size < 1:
+        raise ValueError("block_size must be >= 1")
+    order = sorted(range(len(rows)), key=lambda k: (rows[k].get(session_key, ""),
+                                                     float(rows[k].get(order_key) or 0)))
+    labels = [""] * len(rows)
+    position: dict[str, int] = {}
+    for k in order:
+        session = rows[k].get(session_key, "")
+        n = position.get(session, 0)
+        labels[k] = f"{session}#{n // block_size}"
+        position[session] = n + 1
+    return labels

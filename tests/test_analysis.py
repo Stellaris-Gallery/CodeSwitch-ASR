@@ -10,6 +10,8 @@ import pytest
 
 from codeswitch_asr.analysis import (
     bootstrap_weights,
+    cluster_bootstrap_weights,
+    contiguous_blocks,
     corpus_mer,
     language_split,
     load_predictions,
@@ -168,3 +170,82 @@ def test_analyze_conditions_script_end_to_end(tmp_path):
         assert (out / name).is_file()
     assert "你好" not in (out / "per_utterance.csv").read_text(encoding="utf-8")   # no text
     json.loads((out / "summary.json").read_text(encoding="utf-8"))
+
+
+# ---- PR #26 review: one shared reference, cluster bootstrap ---------------------------
+
+def _load_script():
+    spec = importlib.util.spec_from_file_location("analyze_conditions", REPO / "scripts" / "analyze_conditions.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _two_condition_files(tmp_path, ref_for_b):
+    manifest = [{"id": "U1", "text": "我们用 Zoom 开会", "TAG": "<MIX>", "session": "3", "start": "0"},
+                {"id": "U2", "text": "你好", "TAG": "<CN>", "session": "4", "start": "0"}]
+    a = [{"id": r["id"], "TAG": r["TAG"], "reference": r["text"], "hypothesis": r["text"]} for r in manifest]
+    b = [dict(row) for row in a]
+    b[0]["reference"] = ref_for_b
+    _write(tmp_path / "m.csv", manifest)
+    _write(tmp_path / "a.csv", a)
+    _write(tmp_path / "b.csv", b)
+    return ["--manifest", str(tmp_path / "m.csv"), "--pred", f"A={tmp_path / 'a.csv'}",
+            "--pred", f"B={tmp_path / 'b.csv'}", "--pair", "B:A", "--out", str(tmp_path / "out"),
+            "--bootstrap", "50"]
+
+
+def test_reference_mismatch_is_a_hard_error(tmp_path):
+    with pytest.raises(SystemExit, match="normalized reference differs from the manifest"):
+        _load_script().main(_two_condition_files(tmp_path, "我们用 Teams 开会"))
+    assert not (tmp_path / "out").exists()
+
+
+def test_references_equal_after_normalization_are_accepted(tmp_path):
+    # case, punctuation and annotation tags differ, but the normalized reference is identical
+    summary = _load_script().main(_two_condition_files(tmp_path, "<FIL/>我们用 ZOOM，开会。"))
+    assert summary["inputs"]["B"]["reference_mismatch_vs_manifest"] == 0
+    assert summary["mer"]["B"]["ALL"]["mer"] == 0.0
+
+
+def test_cluster_weights_move_whole_groups_together():
+    groups = ["s3", "s3", "s4", "s4", "s4"]
+    weights, n_groups = cluster_bootstrap_weights(groups, 200, 0)
+    assert n_groups == 2 and weights.shape == (200, 5)
+    assert np.all(weights[:, 0] == weights[:, 1]) and np.all(weights[:, 2] == weights[:, 4])
+    assert np.all(weights[:, [0, 2]].sum(axis=1) == 2)          # 2 groups drawn per sample
+
+
+def test_paired_cluster_bootstrap_identical_conditions_is_zero():
+    weights, _ = cluster_bootstrap_weights(["g1", "g1", "g2", "g3"], 300, 0)
+    errors = np.array([2.0, 1.0, 0.0, 4.0])
+    r = paired_bootstrap(errors, errors, np.array([5.0, 5.0, 5.0, 5.0]), weights)
+    assert r["diff"] == r["ci_low"] == r["ci_high"] == 0.0
+
+
+def test_cluster_bootstrap_is_wider_when_errors_are_shared_within_groups():
+    rng = np.random.default_rng(0)
+    groups = [f"g{k // 20}" for k in range(400)]                  # 20 groups of 20
+    group_effect = {g: rng.normal(0, 3) for g in set(groups)}
+    tokens = np.full(400, 10.0)
+    diff = np.array([group_effect[g] for g in groups])            # condition gap varies by group
+    a = 5 + np.clip(diff, -5, 5)
+    b = np.full(400, 5.0)
+    utt = paired_bootstrap(a, b, tokens, bootstrap_weights(400, 2000, 0))
+    clu = paired_bootstrap(a, b, tokens, cluster_bootstrap_weights(groups, 2000, 0)[0])
+    assert (clu["ci_high"] - clu["ci_low"]) > 2 * (utt["ci_high"] - utt["ci_low"])
+
+
+def test_contiguous_blocks_follow_time_order_within_session():
+    rows = [{"session": "3", "start": "30"}, {"session": "3", "start": "10"},
+            {"session": "4", "start": "5"}, {"session": "3", "start": "20"}]
+    assert contiguous_blocks(rows, 2) == ["3#1", "3#0", "4#0", "3#0"]
+
+
+def test_script_reports_cluster_schemes_and_flags_too_few_groups(tmp_path):
+    summary = _load_script().main(_two_condition_files(tmp_path, "我们用 Zoom 开会") + ["--block-size", "1"])
+    schemes = summary["cluster_bootstrap"]["schemes"]
+    assert schemes["session"]["ALL"]["n_groups"] == 2
+    assert schemes["session"]["ALL"]["reliable"] is False
+    assert "blocks of 1" in schemes
+    assert "NOT reliable" in (tmp_path / "out" / "summary.md").read_text(encoding="utf-8")

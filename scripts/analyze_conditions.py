@@ -29,8 +29,11 @@ from pathlib import Path
 import numpy as np
 
 from codeswitch_asr.analysis import (
+    MIN_RELIABLE_GROUPS,
     bootstrap_mer_ci,
     bootstrap_weights,
+    cluster_bootstrap_weights,
+    contiguous_blocks,
     corpus_mer,
     UtteranceScore,
     language_split,
@@ -72,6 +75,10 @@ def main(argv: list[str] | None = None) -> dict:
     parser.add_argument("--bootstrap", type=int, default=10_000)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--examples", type=int, default=8, help="examples per section in examples_PRIVATE.md")
+    parser.add_argument("--cluster-column", default="session",
+                        help="manifest column for the paired cluster bootstrap (default: session)")
+    parser.add_argument("--block-size", type=int, default=25,
+                        help="also bootstrap contiguous blocks of this many utterances per session (0 = off)")
     parser.add_argument("--exclude-runaway-of", action="append", default=[], metavar="NAME",
                         help="also report every subset without the utterances where NAME 'runs away' "
                              "(more insertions than reference tokens, e.g. a Whisper repetition loop)")
@@ -101,19 +108,23 @@ def main(argv: list[str] | None = None) -> dict:
                              f"(e.g. {(missing or extra)[:3]})")
         preds[name] = p
 
-    # Every condition must be scored against the same normalized reference.
+    # Every condition is scored against the SAME reference: the manifest text. A prediction
+    # file whose reference differs from it after normalization is misaligned -> hard error.
     from codeswitch_asr.normalize import normalize
-    base = names[0]
-    for name in names[1:]:
-        diff = [i for i in ids if normalize(preds[name][i][0]) != normalize(preds[base][i][0])]
-        checks[name]["reference_mismatch_vs_" + base] = len(diff)
+    if "text" not in manifest[0]:
+        raise SystemExit(f"{args.manifest}: no 'text' column to score against")
+    manifest_ref = {i: normalize(by_id[i]["text"]) for i in ids}
+    for name in names:
+        diff = [i for i in ids if normalize(preds[name][i][0]) != manifest_ref[i]]
+        checks[name]["reference_mismatch_vs_manifest"] = len(diff)
         if diff:
-            print(f"WARNING: {name} and {base} have different normalized references for "
-                  f"{len(diff)} utterances (e.g. {diff[:3]}); scoring each against its own.",
-                  file=sys.stderr)
+            raise SystemExit(f"{name}: {len(diff)} utterances whose normalized reference differs from the "
+                             f"manifest text (e.g. {diff[:3]}). All conditions must be scored against the "
+                             "same reference; regenerate or realign this prediction file.")
+    base = names[0]
 
     # ---- score --------------------------------------------------------------------------
-    scores = {name: {i: score_utterance(*preds[name][i]) for i in ids} for name in names}
+    scores = {name: {i: score_utterance(by_id[i]["text"], preds[name][i][1]) for i in ids} for name in names}
     kept = [i for i in ids if all(scores[n][i] is not None for n in names)]
     dropped = [i for i in ids if i not in kept]
     tokens = np.array([scores[base][i].n_ref for i in kept], dtype=float)
@@ -183,6 +194,28 @@ def main(argv: list[str] | None = None) -> dict:
                                     and scores[name][i].insertions == 0),
         }
 
+    # Sensitivity: paired cluster bootstrap (whole groups resampled, same groups for both).
+    schemes: dict[str, dict[str, str]] = {}
+    if args.cluster_column and all(args.cluster_column in by_id[i] for i in kept):
+        schemes[args.cluster_column] = {i: by_id[i][args.cluster_column] for i in kept}
+    if args.block_size:
+        rows = [by_id[i] for i in kept]
+        schemes[f"blocks of {args.block_size}"] = dict(zip(kept, contiguous_blocks(rows, args.block_size)))
+    summary["cluster_bootstrap"] = {"min_reliable_groups": MIN_RELIABLE_GROUPS, "schemes": {}}
+    for scheme, label in schemes.items():
+        out_scheme = summary["cluster_bootstrap"]["schemes"][scheme] = {}
+        for subset in ("ALL", *TAGS):
+            members = subsets.get(subset) or []
+            if not members:
+                continue
+            weights, n_groups = cluster_bootstrap_weights([label[i] for i in members], args.bootstrap, args.seed)
+            idx = [position[i] for i in members]
+            entry = {"n_groups": n_groups, "reliable": n_groups >= MIN_RELIABLE_GROUPS, "pairs": {}}
+            for a_b in args.pair:
+                a, b = a_b.split(":")
+                entry["pairs"][a_b] = paired_bootstrap(errors[a][idx], errors[b][idx], tokens[idx], weights)
+            out_scheme[subset] = entry
+
     mix = subsets["<MIX>"]
     for name in names:
         summary["switch_points"][name] = {}
@@ -251,6 +284,17 @@ def main(argv: list[str] | None = None) -> dict:
                 cells.append(f"{100 * r['diff']:+.2f} [{100 * r['ci_low']:+.2f}, {100 * r['ci_high']:+.2f}] "
                              f"p={r['p_bootstrap']:.3f}")
             md.append(f"| {subset} | " + " | ".join(cells) + " |")
+    if summary["cluster_bootstrap"]["schemes"] and args.pair:
+        md += ["", "## Sensitivity: paired cluster bootstrap (whole groups resampled, same groups for both)", "",
+               f"Fewer than {MIN_RELIABLE_GROUPS} groups: cluster-level inference is NOT reliable; read the "
+               "utterance-level intervals above as exploratory, not as confirmed significance.", "",
+               "| scheme | subset | groups | " + " | ".join(args.pair) + " |", "|---" * (len(args.pair) + 3) + "|"]
+        for scheme, per_subset in summary["cluster_bootstrap"]["schemes"].items():
+            for subset, entry in per_subset.items():
+                flag = "" if entry["reliable"] else " (too few)"
+                cells = [f"{100 * r['diff']:+.2f} [{100 * r['ci_low']:+.2f}, {100 * r['ci_high']:+.2f}]"
+                         for r in entry["pairs"].values()]
+                md.append(f"| {scheme} | {subset} | {entry['n_groups']}{flag} | " + " | ".join(cells) + " |")
     md += ["", "## Switch points (MIX utterances): error rate near vs. far from a CN↔EN switch", "",
            "Errors per reference token; insertions charged to the gap where they occur. "
            "window w = tokens within w of the switch boundary (w=0: the two touching tokens).", "",
