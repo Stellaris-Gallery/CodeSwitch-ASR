@@ -304,6 +304,8 @@ def install_fake_wandb(monkeypatch, backend, runs_by_name=None, *, resume_error=
             raise AssertionError("update mode must never log history")
 
     monkeypatch.setitem(sys.modules, "wandb", FakeWandb)
+    # Exercise online-mode logic only against the fake SDK, even in disabled CI.
+    monkeypatch.setenv("WANDB_MODE", "online")
     return calls
 
 
