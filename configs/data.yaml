@@ -19,12 +19,14 @@ public:
   official_dev_count: 6186
   official_test_count: 6257
 
-ours:
-  root: recordings/               # Private, git-ignored
-  mic: esp32
-  conversations: 3                # Planned; not yet collected
-  train_conversations: []
-  test_conversations: []
+ours:                             # Private, git-ignored; built by scripts/prepare_ours.py
+  root: recordings/
+  mic: esp32                      # board 1, channel index 1
+  conversations: 4
+  train_manifest: recordings/ours/train_manifest.csv   # condition B training data (sessions 1-2)
+  test_manifest: recordings/ours/test_manifest.csv     # evaluation only; read in training ONLY to check isolation
+  train_conversations: [1, 2]
+  test_conversations: [3, 4]
 
 vocab:
   path: processed/vocab.json      # Relative to CS_DIALOGUE_ROOT

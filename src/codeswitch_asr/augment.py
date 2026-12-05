@@ -21,6 +21,7 @@ the test sessions has median 11 dB (10th-90th percentile 7-18 dB).
 
 from __future__ import annotations
 
+import re
 import wave
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,6 +30,8 @@ from typing import Any
 import numpy as np
 
 SAMPLE_RATE = 16_000
+# Room-tone files are written by scripts/prepare_ours.py as session<NN>_<split>_roomtone<k>.wav.
+ROOM_TONE_NAME = re.compile(r"^session(\d+)_(train|test)_roomtone\d+\.wav$")
 
 
 @dataclass(frozen=True)
@@ -50,9 +53,18 @@ class AugmentSettings:
     rir_count: int = 64
     rir_max_seconds: float = 1.0
     seed: int = 0
+    # Sessions room tone may come from (ours.train_conversations); None = any training session.
+    room_tone_sessions: tuple[int, ...] | None = None
 
     @classmethod
-    def from_config(cls, section: dict[str, Any], *, base_dir: Path, seed: int = 0) -> "AugmentSettings":
+    def from_config(
+        cls,
+        section: dict[str, Any],
+        *,
+        base_dir: Path,
+        seed: int = 0,
+        room_tone_sessions: tuple[int, ...] | None = None,
+    ) -> "AugmentSettings":
         """Build settings from the YAML block; relative paths are resolved against base_dir."""
         if not section or "room_tone" not in section:
             raise ValueError("augment.room_tone must be set in the data config")
@@ -84,6 +96,8 @@ class AugmentSettings:
             source_mic_distance=pair("source_mic_distance", defaults.source_mic_distance),
             rir_count=int(section.get("rir_count", defaults.rir_count)),
             seed=int(seed),
+            room_tone_sessions=(tuple(int(v) for v in room_tone_sessions)
+                                if room_tone_sessions else None),
         )
         for name in ("p_noise", "p_reverb"):
             value = getattr(settings, name)
@@ -104,6 +118,7 @@ class AugmentSettings:
             "source_mic_distance": list(self.source_mic_distance),
             "rir_count": self.rir_count,
             "seed": self.seed,
+            "room_tone_sessions": list(self.room_tone_sessions) if self.room_tone_sessions else None,
         }
 
 
@@ -118,13 +133,67 @@ def read_wav_mono(path: str | Path) -> np.ndarray:
     return np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
 
 
-def load_room_tone(settings: AugmentSettings) -> list[np.ndarray]:
+def validate_room_tone(settings: AugmentSettings) -> dict[str, Any]:
+    """Cheap preflight of the room-tone inputs, shared by the dry run and load_room_tone.
+
+    Reads WAV headers only. Raises if no file matches, if any match comes from a test
+    session or has an unknown provenance (name not written by prepare_ours.py), if a file
+    comes from a session outside ``room_tone_sessions``, or if a file is not non-empty
+    16-kHz 16-bit mono. Returns counts for the dry-run plan / logs.
+    """
     paths = sorted(settings.room_tone_dir.glob(settings.room_tone_glob))
     if not paths:
         raise FileNotFoundError(
             f"No room-tone WAVs matching {settings.room_tone_glob!r} in {settings.room_tone_dir}. "
             "Copy recordings/room_tone/ (from prepare_ours.py) to this machine first."
         )
+    leaked = [path.name for path in paths if "_test_" in path.name]
+    if leaked:
+        raise ValueError(
+            f"room_tone_glob {settings.room_tone_glob!r} matches test-session room tone {leaked}; "
+            "test sessions must never be used for augmentation"
+        )
+    unknown = [path.name for path in paths if not ROOM_TONE_NAME.match(path.name)]
+    if unknown:
+        raise ValueError(
+            f"Room-tone files of unknown provenance {unknown[:3]}: expected "
+            "session<NN>_train_roomtone<k>.wav from scripts/prepare_ours.py"
+        )
+    sessions = sorted({int(ROOM_TONE_NAME.match(path.name).group(1)) for path in paths})
+    if settings.room_tone_sessions is not None:
+        outside = sorted(set(sessions) - set(settings.room_tone_sessions))
+        if outside:
+            raise ValueError(
+                f"Room tone from sessions {outside}, which are not training sessions "
+                f"{list(settings.room_tone_sessions)}"
+            )
+    total_frames = 0
+    for path in paths:
+        if not path.is_file():
+            raise ValueError(f"Room-tone path is not a file: {path}")
+        try:
+            with wave.open(str(path), "rb") as source:
+                fmt = (source.getframerate(), source.getnchannels(), source.getsampwidth())
+                frames = source.getnframes()
+        except (wave.Error, EOFError) as exc:
+            raise ValueError(f"{path}: not a readable WAV ({exc})") from exc
+        if fmt != (SAMPLE_RATE, 1, 2):
+            raise ValueError(f"{path}: expected 16-kHz 16-bit mono WAV")
+        if frames == 0:
+            raise ValueError(f"Empty room-tone file: {path}")
+        total_frames += frames
+    return {
+        "room_tone_files": len(paths),
+        "room_tone_sessions": sessions,
+        "room_tone_seconds": round(total_frames / SAMPLE_RATE, 1),
+        "test_session_files": 0,
+        "provenance": "training-session room tone from prepare_ours.py",
+    }
+
+
+def load_room_tone(settings: AugmentSettings) -> list[np.ndarray]:
+    validate_room_tone(settings)
+    paths = sorted(settings.room_tone_dir.glob(settings.room_tone_glob))
     clips = [read_wav_mono(path) for path in paths]
     if any(len(clip) == 0 for clip in clips):
         raise ValueError("Empty room-tone file")

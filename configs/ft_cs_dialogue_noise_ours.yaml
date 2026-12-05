@@ -1,5 +1,6 @@
-# Fine-tuning condition B: augmented CS-Dialogue plus our training conversations.
-# Do not run until consented in-domain recordings are available.
+# Fine-tuning condition B: augmented CS-Dialogue plus our consented ESP32 training conversations
+# (recordings/ours/train_manifest.csv, sessions 1-2; never augmented). Same settings as A-noise.
+# Run the --dry-run first and check its private_train audit. See docs/CTC_PIPELINE_SETUP.md.
 run_name: ft_cs_dialogue_noise_ours
 data_config: configs/data.yaml
 base_model: facebook/wav2vec2-xls-r-300m

@@ -33,6 +33,13 @@ from codeswitch_asr.data import (
     ctc_text_from_transcript,
     load_official_eval_split,
     load_train_manifest,
+    load_vocab,
+)
+from codeswitch_asr.private_data import (
+    PrivateDataSettings,
+    conv_geometry,
+    load_private_train_records,
+    summary_for_logging,
 )
 from codeswitch_asr.evaluate import (
     compute_mer_by_group,
@@ -68,19 +75,67 @@ def load_yaml_config(path: str | Path) -> dict[str, Any]:
     return config
 
 
-SUPPORTED_TRAIN_SETS = (["public_train"], ["public_train_noisy"])
+SUPPORTED_TRAIN_SETS = (
+    ["public_train"],                       # condition A
+    ["public_train_noisy"],                 # condition A-noise
+    ["public_train_noisy", "ours_train"],   # condition B
+)
 
 
 def validate_train_sets(train_sets: list[str]) -> None:
-    """Accept condition A (public_train) and A-noise (public_train_noisy).
-
-    B (public_train_noisy + ours_train) is not implemented yet.
-    """
+    """Accept exactly the three experiment conditions: A, A-noise and B."""
     if list(train_sets) not in [list(item) for item in SUPPORTED_TRAIN_SETS]:
         raise ValueError(
-            "This pipeline supports train_sets: [public_train] or [public_train_noisy]; "
-            f"got {train_sets}. The private-data condition (ours_train) is not implemented."
+            "This pipeline supports train_sets: [public_train] (A), [public_train_noisy] "
+            f"(A-noise) or [public_train_noisy, ours_train] (B); got {train_sets}."
         )
+
+
+def load_condition_b_private_records(
+    config: dict[str, Any],
+    data_config: dict[str, Any],
+    data_config_path: Path,
+    vocab_path: Path,
+) -> tuple[list[ASRRecord], dict[str, Any]] | tuple[None, None]:
+    """Eligible private training records + audit report for condition B, else (None, None).
+
+    Reads only the private TRAINING manifest for training; the test manifest is used
+    solely for the isolation checks in private_data.check_isolation.
+    """
+    if "ours_train" not in config["train_sets"]:
+        return None, None
+    if config.get("diagnostic_utterance_id"):
+        raise ValueError("diagnostic_utterance_id is not supported together with ours_train")
+    settings = PrivateDataSettings.from_config(
+        data_config.get("ours", {}), base_dir=data_config_path.resolve().parent.parent
+    )
+    kernels, strides, geometry_source = conv_geometry(config["base_model"])
+    max_duration = config.get("max_train_duration_seconds")
+    records, report = load_private_train_records(
+        settings,
+        load_vocab(vocab_path),
+        delimiter_policy=str(config.get("ctc_delimiter_policy", "all")),
+        conv_kernel=kernels,
+        conv_stride=strides,
+        max_duration_seconds=float(max_duration) if max_duration is not None else None,
+    )
+    report["ctc_feasibility"]["frame_geometry_source"] = geometry_source
+    return records, report
+
+
+def _train_augment_settings(
+    config: dict[str, Any], data_config: dict[str, Any], data_config_path: Path
+):
+    """AugmentSettings for A-noise / B; room tone restricted to ours.train_conversations."""
+    from codeswitch_asr.augment import AugmentSettings
+
+    train_sessions = (data_config.get("ours") or {}).get("train_conversations")
+    return AugmentSettings.from_config(
+        data_config.get("augment", {}),
+        base_dir=data_config_path.resolve().parent.parent,
+        seed=int(config.get("seed", 0)),
+        room_tone_sessions=tuple(int(s) for s in train_sessions) if train_sessions else None,
+    )
 
 
 def build_train_augmenter(
@@ -93,14 +148,31 @@ def build_train_augmenter(
     """
     if "public_train_noisy" not in config["train_sets"]:
         return None
-    from codeswitch_asr.augment import Augmenter, AugmentSettings
+    from codeswitch_asr.augment import Augmenter
 
-    settings = AugmentSettings.from_config(
-        data_config.get("augment", {}),
-        base_dir=data_config_path.resolve().parent.parent,
-        seed=int(config.get("seed", 0)),
-    )
-    return Augmenter(settings)
+    return Augmenter(_train_augment_settings(config, data_config, data_config_path))
+
+
+def preflight_train_augmentation(
+    config: dict[str, Any], data_config: dict[str, Any], data_config_path: Path
+) -> dict[str, Any] | None:
+    """Dry-run check of the augmentation inputs, without simulating RIRs.
+
+    Uses the same settings and the same room-tone validator (augment.validate_room_tone) as
+    the real loader, so a dry run fails exactly when training would fail to load room tone.
+    """
+    if "public_train_noisy" not in config["train_sets"]:
+        return None
+    from codeswitch_asr.augment import validate_room_tone
+
+    settings = _train_augment_settings(config, data_config, data_config_path)
+    return {
+        "settings": settings.describe(),
+        "room_tone": (validate_room_tone(settings) if settings.p_noise > 0
+                      else "not used (p_noise = 0)"),
+        "rir_simulation": (f"{settings.rir_count} RIRs simulated at training start (skipped in dry run)"
+                           if settings.p_reverb > 0 else "not used (p_reverb = 0)"),
+    }
 
 
 def validate_ctc_loss_reduction(value: str) -> str:
@@ -637,6 +709,21 @@ def train(
         train_records = train_records[:train_sample_limit]
     if not train_records:
         raise ValueError("No training samples remain after limits")
+    # Condition B: append eligible private TRAINING utterances (limits above apply to the
+    # public part only; all eligible private utterances are kept, once each, no weighting).
+    public_train_count = len(train_records)
+    private_records, private_report = load_condition_b_private_records(
+        config, data_config, data_config_path, vocab_path
+    )
+    if private_records:
+        train_records = train_records + private_records
+    private_ids = frozenset(row.id for row in private_records or [])
+    augmentation_scope = None
+    if "public_train_noisy" in config["train_sets"]:
+        augmentation_scope = (
+            f"public training audio only ({public_train_count} utterances); "
+            f"private ESP32 audio never augmented ({len(private_ids)} utterances)"
+        )
     if max_steps is not None and max_steps <= 0:
         raise ValueError("max_steps must be positive")
     if dev_subset_samples is not None:
@@ -648,18 +735,11 @@ def train(
         if dev_subset_samples <= 0:
             raise ValueError("dev_subset_samples must be positive")
         dev_subset_samples = min(dev_subset_samples, len(dev_records))
-    output_dir = _safe_output_dir(config.get("output_dir", f"checkpoints/{config['run_name']}"))
-    if excluded_records:
-        exclusion_report = {
-            "criterion": "duration",
-            "max_train_duration_seconds": max_duration,
-            "excluded_count": len(excluded_records),
-            "excluded_ids": [row.id for row in excluded_records],
-        }
-        with (output_dir / "train_exclusions.json").open("w", encoding="utf-8") as target:
-            json.dump(exclusion_report, target, ensure_ascii=False, indent=2)
+    output_dir_path = Path(config.get("output_dir", f"checkpoints/{config['run_name']}"))
 
     if dry_run:
+        # A dry run writes nothing: no output directory, no exclusion / private reports.
+        augmentation_preflight = preflight_train_augmentation(config, data_config, data_config_path)
         plan = {
             "dry_run": True,
             "device": str(device),
@@ -676,17 +756,53 @@ def train(
                 "room tone + reverb (configs/data.yaml augment:)"
                 if "public_train_noisy" in config["train_sets"] else None
             ),
+            "train_augmentation_preflight": augmentation_preflight,
+            "output_dir": f"{output_dir_path} (not created by the dry run)",
+            "train_sets": list(config["train_sets"]),
+            "public_train_samples": public_train_count,
+            "private_train": private_report,
+            "combined_train_samples": len(train_records),
+            "augmentation_scope": augmentation_scope,
+            "checkpoint_initialization": (
+                f"fresh pretrained {config['base_model']} + new CTC head"
+                + (" (resume disabled by require_fresh_checkpoint)"
+                   if config.get("require_fresh_checkpoint") else "")
+            ),
+            "model_selection": (
+                f"public dev MER, first {dev_subset_samples} utterances"
+                if dev_subset_samples else f"full public dev MER ({len(dev_records)} utterances)"
+            ),
+            "own_test_usage": (
+                "never loaded for training; ids, sessions, audio paths and SHA-256 "
+                "checked for overlap only" if private_report else None
+            ),
         }
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return plan
+    output_dir = _safe_output_dir(output_dir_path)
+    if excluded_records:
+        exclusion_report = {
+            "criterion": "duration",
+            "max_train_duration_seconds": max_duration,
+            "excluded_count": len(excluded_records),
+            "excluded_ids": [row.id for row in excluded_records],
+        }
+        with (output_dir / "train_exclusions.json").open("w", encoding="utf-8") as target:
+            json.dump(exclusion_report, target, ensure_ascii=False, indent=2)
     processor = build_processor(vocab_path, config["base_model"])
     delimiter_policy = str(config.get("ctc_delimiter_policy", "all"))
     train_augmenter = build_train_augmenter(config, data_config, data_config_path)
     if train_augmenter is not None:
         print("train_augmentation=" + json.dumps(train_augmenter.summary(), ensure_ascii=False))
+    if augmentation_scope:
+        print("augmentation_scope=" + augmentation_scope)
+    if private_report is not None:
+        print("private_train=" + json.dumps(summary_for_logging(private_report), ensure_ascii=False))
+        with (output_dir / "private_train_report.json").open("w", encoding="utf-8") as target:
+            json.dump(private_report, target, ensure_ascii=False, indent=2)
     train_dataset = CSDialogueCTCDataset(
         train_records, processor, delimiter_policy=delimiter_policy,
-        augment=train_augmenter,
+        augment=train_augmenter, no_augment_ids=private_ids,
     )
     dev_dataset = CSDialogueCTCDataset(
         dev_records, processor, allow_oov=True, delimiter_policy=delimiter_policy
@@ -879,6 +995,16 @@ def train(
             define_metric_axes(wandb)
             if train_augmenter is not None:
                 wandb.config.update({"train_augmentation": train_augmenter.summary()})
+            if private_report is not None:      # condition B only; A / A-noise unchanged
+                wandb.config.update({
+                    "train_composition": {
+                        "public_train_samples": public_train_count,
+                        "private_train_samples": len(private_ids),
+                        "combined_train_samples": len(train_records),
+                        "augmentation_scope": augmentation_scope,
+                    },
+                    "private_train": summary_for_logging(private_report),
+                })
         except Exception as exc:
             print(f"WARNING: W&B disabled: {exc}")
             wandb = None

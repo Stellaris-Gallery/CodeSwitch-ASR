@@ -168,12 +168,11 @@ def test_noise_config_is_accepted():
     validate_train_sets(config["train_sets"])          # A-noise is implemented
 
 
-@pytest.mark.parametrize("filename", ["ft_cs_dialogue_noise_ours.yaml"])
-def test_unimplemented_experiment_configs_remain_rejected(filename):
-    config_path = Path(__file__).parents[1] / "configs" / filename
+def test_condition_b_config_is_accepted():
+    config_path = Path(__file__).parents[1] / "configs" / "ft_cs_dialogue_noise_ours.yaml"
     config = yaml.safe_load(config_path.read_text())
-    with pytest.raises(ValueError, match="not implemented"):
-        validate_train_sets(config["train_sets"])
+    assert config["train_sets"] == ["public_train_noisy", "ours_train"]
+    validate_train_sets(config["train_sets"])          # B is implemented
 
 
 def test_overfit_config_uses_subset_and_sufficient_epochs():
@@ -250,7 +249,8 @@ def test_cli_accepts_configurable_dev_subset():
     [
         ["public_train", "public_train_noisy"],
         ["ours_train"],
-        ["public_train_noisy", "ours_train"],
+        ["public_train", "ours_train"],            # clean + private is not an experiment condition
+        ["ours_train", "public_train_noisy"],      # conditions are matched exactly
         [],
     ],
 )
