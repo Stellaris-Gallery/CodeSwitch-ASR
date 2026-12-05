@@ -350,8 +350,8 @@ def test_public_test_metrics_are_saved_and_only_resume_wandb_when_requested(
             return FakeRun()
 
     monkeypatch.setitem(sys.modules, "wandb", FakeWandb)
-    # Online mode here exercises the fake SDK; no real W&B requests are made.
-    monkeypatch.setenv("WANDB_MODE", "online")
+    # Exercise the default-mode contract against the fake SDK, independent of CI.
+    monkeypatch.delenv("WANDB_MODE", raising=False)
 
     actual = finetune_module.evaluate_public_test(
         checkpoint,
