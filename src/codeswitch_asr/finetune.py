@@ -123,6 +123,21 @@ def load_condition_b_private_records(
     return records, report
 
 
+def _train_augment_settings(
+    config: dict[str, Any], data_config: dict[str, Any], data_config_path: Path
+):
+    """AugmentSettings for A-noise / B; room tone restricted to ours.train_conversations."""
+    from codeswitch_asr.augment import AugmentSettings
+
+    train_sessions = (data_config.get("ours") or {}).get("train_conversations")
+    return AugmentSettings.from_config(
+        data_config.get("augment", {}),
+        base_dir=data_config_path.resolve().parent.parent,
+        seed=int(config.get("seed", 0)),
+        room_tone_sessions=tuple(int(s) for s in train_sessions) if train_sessions else None,
+    )
+
+
 def build_train_augmenter(
     config: dict[str, Any], data_config: dict[str, Any], data_config_path: Path
 ):
@@ -133,14 +148,31 @@ def build_train_augmenter(
     """
     if "public_train_noisy" not in config["train_sets"]:
         return None
-    from codeswitch_asr.augment import Augmenter, AugmentSettings
+    from codeswitch_asr.augment import Augmenter
 
-    settings = AugmentSettings.from_config(
-        data_config.get("augment", {}),
-        base_dir=data_config_path.resolve().parent.parent,
-        seed=int(config.get("seed", 0)),
-    )
-    return Augmenter(settings)
+    return Augmenter(_train_augment_settings(config, data_config, data_config_path))
+
+
+def preflight_train_augmentation(
+    config: dict[str, Any], data_config: dict[str, Any], data_config_path: Path
+) -> dict[str, Any] | None:
+    """Dry-run check of the augmentation inputs, without simulating RIRs.
+
+    Uses the same settings and the same room-tone validator (augment.validate_room_tone) as
+    the real loader, so a dry run fails exactly when training would fail to load room tone.
+    """
+    if "public_train_noisy" not in config["train_sets"]:
+        return None
+    from codeswitch_asr.augment import validate_room_tone
+
+    settings = _train_augment_settings(config, data_config, data_config_path)
+    return {
+        "settings": settings.describe(),
+        "room_tone": (validate_room_tone(settings) if settings.p_noise > 0
+                      else "not used (p_noise = 0)"),
+        "rir_simulation": (f"{settings.rir_count} RIRs simulated at training start (skipped in dry run)"
+                           if settings.p_reverb > 0 else "not used (p_reverb = 0)"),
+    }
 
 
 def validate_ctc_loss_reduction(value: str) -> str:
@@ -703,18 +735,11 @@ def train(
         if dev_subset_samples <= 0:
             raise ValueError("dev_subset_samples must be positive")
         dev_subset_samples = min(dev_subset_samples, len(dev_records))
-    output_dir = _safe_output_dir(config.get("output_dir", f"checkpoints/{config['run_name']}"))
-    if excluded_records:
-        exclusion_report = {
-            "criterion": "duration",
-            "max_train_duration_seconds": max_duration,
-            "excluded_count": len(excluded_records),
-            "excluded_ids": [row.id for row in excluded_records],
-        }
-        with (output_dir / "train_exclusions.json").open("w", encoding="utf-8") as target:
-            json.dump(exclusion_report, target, ensure_ascii=False, indent=2)
+    output_dir_path = Path(config.get("output_dir", f"checkpoints/{config['run_name']}"))
 
     if dry_run:
+        # A dry run writes nothing: no output directory, no exclusion / private reports.
+        augmentation_preflight = preflight_train_augmentation(config, data_config, data_config_path)
         plan = {
             "dry_run": True,
             "device": str(device),
@@ -731,6 +756,8 @@ def train(
                 "room tone + reverb (configs/data.yaml augment:)"
                 if "public_train_noisy" in config["train_sets"] else None
             ),
+            "train_augmentation_preflight": augmentation_preflight,
+            "output_dir": f"{output_dir_path} (not created by the dry run)",
             "train_sets": list(config["train_sets"]),
             "public_train_samples": public_train_count,
             "private_train": private_report,
@@ -752,6 +779,16 @@ def train(
         }
         print(json.dumps(plan, ensure_ascii=False, indent=2))
         return plan
+    output_dir = _safe_output_dir(output_dir_path)
+    if excluded_records:
+        exclusion_report = {
+            "criterion": "duration",
+            "max_train_duration_seconds": max_duration,
+            "excluded_count": len(excluded_records),
+            "excluded_ids": [row.id for row in excluded_records],
+        }
+        with (output_dir / "train_exclusions.json").open("w", encoding="utf-8") as target:
+            json.dump(exclusion_report, target, ensure_ascii=False, indent=2)
     processor = build_processor(vocab_path, config["base_model"])
     delimiter_policy = str(config.get("ctc_delimiter_policy", "all"))
     train_augmenter = build_train_augmenter(config, data_config, data_config_path)

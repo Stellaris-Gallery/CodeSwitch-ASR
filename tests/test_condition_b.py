@@ -284,6 +284,81 @@ def test_identical_audio_content_is_rejected(tmp_path, public):
         load_private_train_records(_settings(repo), public["vocab"])
 
 
+# ---- held-out side fails closed (PR #23 review) ---------------------------------------------
+
+def test_missing_test_wav_is_rejected_not_skipped(tmp_path, public):
+    repo = _private_repo(tmp_path, public["vocab"])
+    (repo / "recordings" / "ours" / "audio" / "OURS_S04_0001.wav").unlink()
+    with pytest.raises(PrivateDataError, match="Missing held-out test audio for 1 files"):
+        load_private_train_records(_settings(repo), public["vocab"])
+
+
+def test_test_audio_path_that_is_not_a_file_is_rejected(tmp_path, public):
+    repo = _private_repo(tmp_path, public["vocab"])
+    audio = repo / "recordings" / "ours" / "audio" / "OURS_S03_0001.wav"
+    audio.unlink()
+    audio.mkdir()
+    with pytest.raises(PrivateDataError, match="Missing held-out test audio"):
+        load_private_train_records(_settings(repo), public["vocab"])
+
+
+@pytest.mark.parametrize("field, value, message", [
+    ("split", "train", "test-manifest rows are not split=test"),
+    ("split", "", "test-manifest rows are not split=test"),
+    ("session", "5", r"test manifest contains sessions \[5\] that are not test sessions"),
+])
+def test_malformed_test_split_or_session_is_rejected(tmp_path, public, field, value, message):
+    good = _row("OURS_S03_0001", "一", session=3, split="test")
+    bad = _row("OURS_S04_0001", "一", session=4, split="test")
+    bad[field] = value
+    extra = _row("OURS_S04_0002", "一", session=4, split="test")      # keeps session 4 covered
+    repo = _private_repo(tmp_path, public["vocab"], test_rows=[good, bad, extra])
+    with pytest.raises(PrivateDataError, match=message):
+        load_private_train_records(_settings(repo), public["vocab"])
+
+
+def test_duplicate_test_ids_are_rejected(tmp_path, public):
+    first = _row("OURS_S03_0001", "一", session=3, split="test")
+    second = _row("OURS_S03_0001", "一", session=3, split="test")
+    second["audio_path"] = "audio/OURS_S03_0001_copy.wav"
+    repo = _private_repo(tmp_path, public["vocab"],
+                         test_rows=[first, second, _row("OURS_S04_0001", "一", session=4, split="test")])
+    with pytest.raises(PrivateDataError, match="duplicate utterance ids in the test manifest"):
+        load_private_train_records(_settings(repo), public["vocab"])
+
+
+def test_incomplete_test_session_coverage_is_rejected(tmp_path, public):
+    repo = _private_repo(tmp_path, public["vocab"],
+                         test_rows=[_row("OURS_S03_0001", "一", session=3, split="test")])
+    with pytest.raises(PrivateDataError, match=r"no rows for configured test sessions \[4\]"):
+        load_private_train_records(_settings(repo), public["vocab"])
+
+
+def test_incomplete_train_session_coverage_is_rejected(tmp_path, public):
+    repo = _private_repo(tmp_path, public["vocab"])
+    path = repo / "recordings" / "ours" / "train_manifest.csv"
+    rows = [r for r in csv.DictReader(path.open(encoding="utf-8-sig")) if r["session"] == "1"]
+    _write_manifest(path, rows)
+    with pytest.raises(PrivateDataError, match=r"no rows for configured training sessions \[2\]"):
+        load_private_train_records(_settings(repo), public["vocab"])
+
+
+def test_isolation_reports_rows_files_and_unique_hashes_separately(tmp_path, public):
+    test_rows = [_row("OURS_S03_0001", "一", session=3, split="test"),
+                 _row("OURS_S04_0001", "一", session=4, split="test"),
+                 _row("OURS_S04_0002", "一", session=4, split="test")]
+    repo = _private_repo(tmp_path, public["vocab"], test_rows=test_rows)
+    audio = repo / "recordings" / "ours" / "audio"
+    shutil.copy(audio / "OURS_S04_0001.wav", audio / "OURS_S04_0002.wav")    # same content, 2 files
+    _, report = load_private_train_records(_settings(repo), public["vocab"])
+    isolation = report["isolation"]
+    assert isolation["train_rows"] == 7 and isolation["test_rows"] == 3
+    assert isolation["test_audio_files_hashed"] == 3
+    assert isolation["test_unique_audio_sha256"] == 2
+    assert isolation["train_audio_files_hashed"] == 7
+    assert isolation["missing_audio_files"] == 0 and isolation["audio_sha256_overlap"] == 0
+
+
 def test_test_session_room_tone_is_never_used(tmp_path):
     from codeswitch_asr.augment import AugmentSettings, load_room_tone
 
@@ -335,7 +410,15 @@ def test_b_dry_run_reports_counts_and_safeguards(tmp_path, public, capsys):
     assert plan["checkpoint_initialization"].startswith("fresh pretrained")
     assert plan["model_selection"].startswith("full public dev MER")
     assert "never loaded for training" in plan["own_test_usage"]
-    assert not (tmp_path / "out" / "private_train_report.json").exists()    # dry run writes nothing
+    isolation = plan["private_train"]["isolation"]
+    assert isolation["test_rows"] == 2 and isolation["test_audio_files_hashed"] == 2
+    assert isolation["expected_test_sessions"] == [3, 4] and isolation["test_sessions"] == [3, 4]
+    preflight = plan["train_augmentation_preflight"]
+    assert preflight["room_tone"]["room_tone_files"] == 1
+    assert preflight["room_tone"]["room_tone_sessions"] == [1]
+    assert preflight["room_tone"]["test_session_files"] == 0
+    assert "skipped in dry run" in preflight["rir_simulation"]
+    assert not (tmp_path / "out").exists()                                  # dry run writes nothing
 
 
 @pytest.mark.parametrize("config_name", ["ft_cs_dialogue_validated.yaml", "ft_cs_dialogue_noise.yaml"])
@@ -363,3 +446,78 @@ def test_b_trains_end_to_end_on_cpu(tmp_path, public, capsys):
     assert report["rows_after_filtering"] == 3
     assert (tmp_path / "out" / "best").is_dir()
     assert result is not None
+
+
+# ---- dry run is an honest, write-free preflight (PR #23 review) ----------------------------
+
+def _break_no_room_tone(repo):
+    shutil.rmtree(repo / "recordings" / "room_tone")
+
+
+def _break_test_session_glob(repo):
+    path = repo / "configs" / "data.yaml"
+    data_config = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data_config["augment"]["room_tone_glob"] = "*roomtone*.wav"
+    path.write_text(yaml.safe_dump(data_config, allow_unicode=True), encoding="utf-8")
+
+
+def _break_empty_room_tone(repo):
+    _wav(repo / "recordings" / "room_tone" / "session01_train_roomtone1.wav", 0.0)
+
+
+def _break_non_training_session(repo):
+    _wav(repo / "recordings" / "room_tone" / "session05_train_roomtone1.wav", 1.0)
+
+
+def _break_unknown_provenance(repo):
+    _wav(repo / "recordings" / "room_tone" / "phone_train_roomtone1.wav", 1.0)
+
+
+ROOM_TONE_BREAKS = [
+    (_break_no_room_tone, FileNotFoundError, "No room-tone WAVs"),
+    (_break_test_session_glob, ValueError, "test-session room tone"),
+    (_break_empty_room_tone, ValueError, "Empty room-tone file"),
+    (_break_non_training_session, ValueError, r"sessions \[5\], which are not training sessions"),
+    (_break_unknown_provenance, ValueError, "unknown provenance"),
+]
+
+
+@pytest.mark.parametrize("config_name", ["ft_cs_dialogue_noise_ours.yaml", "ft_cs_dialogue_noise.yaml"])
+@pytest.mark.parametrize("break_room_tone, error, message", ROOM_TONE_BREAKS)
+def test_dry_run_fails_like_training_on_bad_room_tone(tmp_path, public, config_name,
+                                                      break_room_tone, error, message):
+    """B and A-noise dry runs reject the same room-tone problems as the real loader."""
+    repo = _private_repo(tmp_path, public["vocab"])
+    break_room_tone(repo)
+    config = _b_config(public, repo, tmp_path)
+    if config_name != "ft_cs_dialogue_noise_ours.yaml":
+        config.update({k: v for k, v in finetune.load_yaml_config(REPO / "configs" / config_name).items()
+                       if k in ("train_sets", "run_name")})
+    with synthetic_split_counts(public["root"]):
+        with pytest.raises(error, match=message):
+            finetune.train(config, dataset_root=public["root"], dry_run=True, device_selection="cpu")
+    data_config = yaml.safe_load((repo / "configs" / "data.yaml").read_text(encoding="utf-8"))
+    with pytest.raises(error, match=message):                          # the real loader agrees
+        finetune.build_train_augmenter(config, data_config, repo / "configs" / "data.yaml")
+    assert not (tmp_path / "out").exists()
+
+
+def test_dry_run_with_duration_exclusions_writes_no_files(tmp_path, public):
+    repo = _private_repo(tmp_path, public["vocab"])
+    config = _b_config(public, repo, tmp_path, max_train_duration_seconds=1.5)
+    with synthetic_split_counts(public["root"]):
+        plan = finetune.train(config, dataset_root=public["root"], dry_run=True, device_selection="cpu")
+    assert plan["excluded_train_duration"] > 0                     # the branch that used to write JSON
+    assert "not created by the dry run" in plan["output_dir"]
+    assert not (tmp_path / "out").exists()
+
+
+def test_real_run_still_writes_duration_exclusions(tmp_path, public):
+    repo = _private_repo(tmp_path, public["vocab"])
+    config = _b_config(public, repo, tmp_path, max_train_duration_seconds=1.5, epochs=1, batch_size=4,
+                       gradient_accumulation_steps=1, dev_subset_samples=2)
+    with synthetic_split_counts(public["root"]):
+        finetune.train(config, dataset_root=public["root"], device_selection="cpu")
+    exclusions = json.loads((tmp_path / "out" / "train_exclusions.json").read_text(encoding="utf-8"))
+    assert exclusions["excluded_count"] > 0
+    assert (tmp_path / "out" / "private_train_report.json").is_file()

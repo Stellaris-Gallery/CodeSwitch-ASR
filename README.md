@@ -86,7 +86,8 @@ B adds the eligible utterances of our consented ESP32 **training** sessions
 (`recordings/ours/train_manifest.csv`, sessions 1-2) to the A-noise data. Room tone and reverb
 are applied to the public audio only; private audio is never augmented, never oversampled, and
 the test sessions (3-4) are read only to prove there is no overlap. Run the dry run first and
-read its `private_train` audit before training:
+read its `private_train` audit and `train_augmentation_preflight` before training (the dry run
+writes no files; it fails on the same room-tone or held-out-data problems training would):
 
 ```bash
 uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_noise_ours.yaml --dataset-root "$CS_DIALOGUE_ROOT" --device cuda --dry-run

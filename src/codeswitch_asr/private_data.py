@@ -8,6 +8,9 @@ Policy (documented in the PR and in docs):
 - Train/test isolation is a hard error, never a filter: a training row that is not
   split=train, whose session is not a training session, or that shares a session,
   utterance id, audio path or audio content (SHA-256) with the test manifest stops the run.
+  The check fails closed on the held-out side too: a test row that is not split=test or not
+  in a test session, a duplicate id, a configured session with no rows, or a missing test
+  audio file stops the run instead of shrinking the audit.
 - Missing / empty / malformed inputs are hard errors (no silent fallback).
 - Individual utterances that cannot be trained on are EXCLUDED and reported with a reason:
     empty_target     no MER tokens after normalization (e.g. only <laugh>)
@@ -147,18 +150,51 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def check_isolation(train_rows, test_rows, settings: PrivateDataSettings) -> dict[str, Any]:
-    """Raise PrivateDataError on any train/test leak; return what was checked."""
+def _duplicates(values) -> list[str]:
+    seen: set[str] = set()
+    repeated: set[str] = set()
+    for value in values:
+        (repeated if value in seen else seen).add(value)
+    return sorted(repeated)
+
+
+def _manifest_problems(rows, *, role: str, split: str, sessions: tuple[int, ...]) -> list[str]:
+    """Split, session membership, session coverage and duplicate ids of ONE manifest."""
+    label = "training" if role == "train" else role
     problems: list[str] = []
-    bad_split = [r["id"] for r in train_rows if str(r["split"]).strip() != "train"]
+    bad_split = [r["id"] for r in rows if str(r["split"]).strip() != split]
     if bad_split:
-        problems.append(f"{len(bad_split)} training-manifest rows are not split=train, e.g. {bad_split[:3]}")
+        problems.append(f"{len(bad_split)} {label}-manifest rows are not split={split}, e.g. {bad_split[:3]}")
+    present = {_session(r, role) for r in rows}
+    wrong = sorted(present - set(sessions))
+    if wrong:
+        problems.append(f"{label} manifest contains sessions {wrong} that are not {label} sessions "
+                        f"{list(sessions)}")
+    absent = sorted(set(sessions) - present)
+    if absent:
+        problems.append(f"{label} manifest has no rows for configured {label} sessions {absent} "
+                        "(incomplete session coverage)")
+    duplicated = _duplicates(r["id"] for r in rows)
+    if duplicated:
+        problems.append(f"{len(duplicated)} duplicate utterance ids in the {label} manifest, "
+                        f"e.g. {duplicated[:3]}")
+    return problems
+
+
+def check_isolation(train_rows, test_rows, settings: PrivateDataSettings) -> dict[str, Any]:
+    """Raise PrivateDataError on any train/test leak or incomplete input; return what was checked.
+
+    Fails closed: every row of BOTH manifests must have the right split and a configured
+    session, every configured session must be present, ids must be unique, and every
+    referenced audio file must exist before any SHA-256 is computed. A missing held-out
+    file is therefore an error, never a silently smaller "zero overlap" audit.
+    """
+    problems = (
+        _manifest_problems(train_rows, role="train", split="train", sessions=settings.train_sessions)
+        + _manifest_problems(test_rows, role="test", split="test", sessions=settings.test_sessions)
+    )
     train_sessions = {_session(r, "train") for r in train_rows}
     test_sessions = {_session(r, "test") for r in test_rows}
-    wrong = sorted(train_sessions - set(settings.train_sessions))
-    if wrong:
-        problems.append(f"training manifest contains sessions {wrong} that are not training sessions "
-                        f"{list(settings.train_sessions)}")
     shared_sessions = sorted(train_sessions & (test_sessions | set(settings.test_sessions)))
     if shared_sessions:
         problems.append(f"sessions in both train and test: {shared_sessions}")
@@ -170,21 +206,37 @@ def check_isolation(train_rows, test_rows, settings: PrivateDataSettings) -> dic
     shared_paths = sorted(str(p) for p in train_paths & test_paths)
     if shared_paths:
         problems.append(f"{len(shared_paths)} audio files referenced by both manifests")
+    missing_train = sorted(str(p) for p in train_paths if not p.is_file())
+    if missing_train:
+        problems.append(f"Missing private training audio for {len(missing_train)} files, "
+                        f"e.g. {missing_train[:3]}")
+    missing_test = sorted(str(p) for p in test_paths if not p.is_file())
+    if missing_test:
+        problems.append(f"Missing held-out test audio for {len(missing_test)} files, e.g. {missing_test[:3]} "
+                        "(the SHA-256 audit needs every test file)")
     if problems:
         raise PrivateDataError("Train/test isolation failed: " + "; ".join(problems))
-    # Content check: identical audio under different names.
-    train_hashes = {_sha256(p) for p in train_paths if p.is_file()}
-    test_hashes = {_sha256(p) for p in test_paths if p.is_file()}
+    # Content check: identical audio under different names. Every file exists at this point.
+    train_hashes = {_sha256(p) for p in train_paths}
+    test_hashes = {_sha256(p) for p in test_paths}
     shared_hashes = train_hashes & test_hashes
     if shared_hashes:
         raise PrivateDataError(f"Train/test isolation failed: {len(shared_hashes)} identical audio files (SHA-256)")
     return {
+        "expected_train_sessions": list(settings.train_sessions),
+        "expected_test_sessions": list(settings.test_sessions),
         "train_sessions": sorted(train_sessions),
         "test_sessions": sorted(test_sessions),
+        "train_rows": len(train_rows),
+        "test_rows": len(test_rows),
+        "train_audio_files_hashed": len(train_paths),
+        "test_audio_files_hashed": len(test_paths),
+        "train_unique_audio_sha256": len(train_hashes),
+        "test_unique_audio_sha256": len(test_hashes),
         "session_overlap": 0, "utterance_id_overlap": 0,
         "audio_path_overlap": 0, "audio_sha256_overlap": 0,
-        "train_audio_hashed": len(train_hashes), "test_audio_hashed": len(test_hashes),
-        "non_train_split_rows": 0,
+        "non_train_split_rows": 0, "non_test_split_rows": 0,
+        "missing_audio_files": 0, "duplicate_ids": 0,
     }
 
 

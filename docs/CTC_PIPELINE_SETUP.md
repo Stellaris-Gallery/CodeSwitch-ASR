@@ -365,11 +365,24 @@ the train-only 2,951-token vocabulary, and selects checkpoints on the full publi
 `recordings/ours/test_manifest.csv` (sessions 3-4, read only for the isolation checks).
 Both come from `scripts/prepare_ours.py` and are git-ignored.
 
-**Isolation (hard errors, never filters).** Training stops if a training row is not
-`split=train`, belongs to a non-training session, or shares a session, utterance id, audio
-path or audio content (SHA-256) with the test manifest; also if either manifest is missing or
-empty, a column is missing, an audio file is missing / not 16-kHz mono, or no row is eligible.
-`augment.load_room_tone` refuses test-session room tone.
+**Isolation (hard errors, never filters; fails closed on both manifests).** Training stops if
+a training row is not `split=train` or belongs to a non-training session; if a test row is not
+`split=test` or belongs to a non-test session; if either manifest has duplicate ids or no rows
+for one of its configured sessions; if any training **or test** audio file is missing (checked
+before hashing, so an incomplete held-out set can never produce a false "zero overlap"); or if
+the two manifests share a session, utterance id, audio path or audio content (SHA-256). Also
+if either manifest is missing or empty, a column is missing, training audio is not 16-kHz mono,
+or no row is eligible. The report lists train / test row counts, files hashed and unique
+SHA-256 values separately. On the workstation expect 348 train / 527 test rows before
+filtering.
+
+**Room tone (shared by dry run and training).** `augment.validate_room_tone` checks the
+`augment:` inputs from WAV headers only: at least one file matches `room_tone_glob`; no match is
+test-session room tone; every name is `session<NN>_train_roomtone<k>.wav` from
+`prepare_ours.py` (unknown provenance is an error); every session is in
+`ours.train_conversations`; every file is non-empty 16-kHz 16-bit mono. `load_room_tone` runs
+the same check before reading audio, so the dry run fails exactly when training would. RIR
+simulation is skipped in the dry run.
 
 **Eligibility (per utterance, reported with ids):** `empty_target` (no MER tokens, e.g. only
 `<laugh>`), `unintelligible` (`**`), `oov` (a character outside the vocabulary; the vocabulary is
@@ -379,15 +392,18 @@ if `max_train_duration_seconds` is set). Each eligible utterance is used once pe
 oversampling or weighting. Private audio is never augmented (`no_augment_ids`).
 
 **Audit:** the dry run prints public / private counts before and after filtering, exclusions
-by reason, OOV and CTC-feasibility statistics, isolation results, augmentation scope,
-initialization source and the model-selection set. Real runs also write
+by reason, OOV and CTC-feasibility statistics, isolation results, the room-tone preflight
+(`train_augmentation_preflight`), augmentation scope, initialization source and the
+model-selection set. The dry run writes no files and does not create the output directory
+(`train_exclusions.json` is written only by real runs). Real runs also write
 `<output_dir>/private_train_report.json` (ids only, no transcripts) and log counts to W&B
 config (`train_composition`, `private_train`).
 
 ### Windows PowerShell (workstation, repo root)
 
 ```powershell
-# 1. Dry run on the real private data (no training, no files written). Read "private_train".
+# 1. Dry run on the real private data (no training, no files written).
+#    Read "private_train" (expect 348 train / 527 test rows before filtering) and "train_augmentation_preflight".
 uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_noise_ours.yaml --dataset-root "$env:CS_DIALOGUE_ROOT" --device cuda --dry-run
 
 # 2. Full training on GPU 0 (~2.5 h). Note the W&B run id it prints.
