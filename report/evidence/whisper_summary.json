@@ -53,7 +53,7 @@
       "notes": "checkpoint folders are taken from the prediction file names; W&B run IDs are from the project's W&B records (report/evidence/wandb_summary.json), not from summary.json",
       "coverage_check_all_models": "527 rows each, 0 missing IDs, 0 extra IDs, 0 reference mismatches against the manifest after normalization"
     },
-    "reference_transcripts": "held-out references were created by manually correcting Whisper large-v2 drafts; this likely favors Whisper, especially for substitutions and deletions"
+    "reference_transcripts": "held-out references were created by manually correcting Whisper large-v2 drafts; this may favor Whisper, especially for substitutions and deletions"
   },
   "methods": {
     "mer": {
