@@ -14,9 +14,12 @@ from pathlib import Path
 import pytest
 
 from codeswitch_asr.demo_audio import (
+    REPO_ROOT,
     DemoAudioError,
     approved_demo_dir,
-    is_within,
+    is_inside,
+    looks_within,
+    portable_path,
     read_verified,
     resolve_demo_audio,
     sha256_file,
@@ -102,10 +105,41 @@ def test_audio_outside_the_demo_folder_is_refused(tree):
         resolve_demo_audio(other, tree["demo"], tree["private"])
 
 
-def test_containment_ignores_case():
-    # macOS / Windows treat these as the same folder
-    assert is_within(Path("/x/Recordings/Ours/a.wav"), Path("/x/recordings/ours"))
-    assert not is_within(Path("/x/recordings/ourselves/a.wav"), Path("/x/recordings/ours"))
+def test_private_name_matching_is_conservative_about_case():
+    # used only for PRIVATE folders, where over-refusing is the safe failure
+    assert looks_within(Path("/x/Recordings/Ours/a.wav"), Path("/x/recordings/ours"))
+    assert not looks_within(Path("/x/recordings/ourselves/a.wav"), Path("/x/recordings/ours"))
+
+
+def test_approved_folder_containment_follows_the_filesystem(tmp_path):
+    """demo/ and DEMO/ are different folders on a case-sensitive filesystem (Linux,
+    case-sensitive APFS) and the same folder on a case-insensitive one. Either way the
+    answer must come from the disk, not from string comparison."""
+    demo = tmp_path / "demo"
+    demo.mkdir()
+    upper = tmp_path / "DEMO"
+    try:
+        upper.mkdir()
+    except FileExistsError:
+        pytest.skip("case-insensitive filesystem: demo/ and DEMO/ are the same folder here")
+    sibling_audio = upper / "unapproved.wav"
+    sibling_audio.write_bytes(b"x")
+    assert not is_inside(sibling_audio.resolve(), demo.resolve())
+    with pytest.raises(DemoAudioError, match="outside the approved demo folder"):
+        resolve_demo_audio(sibling_audio, demo, private_dirs=())
+    # and the approved folder itself still works
+    (demo / "ok.wav").write_bytes(b"y")
+    assert resolve_demo_audio(demo / "ok.wav", demo, private_dirs=()) == (demo / "ok.wav").resolve()
+
+
+def test_approved_folder_given_with_other_case_on_case_insensitive_fs(tmp_path):
+    demo = tmp_path / "demo"
+    demo.mkdir()
+    (demo / "ok.wav").write_bytes(b"y")
+    if not (tmp_path / "DEMO").exists():
+        pytest.skip("case-sensitive filesystem: DEMO/ is a different (missing) folder here")
+    # same folder on disk -> accepted even though the spelling differs
+    assert resolve_demo_audio(demo / "ok.wav", tmp_path / "DEMO", private_dirs=())
 
 
 def test_case_variant_of_private_folder_name_is_refused(tmp_path):
@@ -239,6 +273,49 @@ def test_alignment_mer_equals_compute_mer(ref, hyp):
 
 
 # ---- 5. HTML generation and labels ----------------------------------------------------------
+
+def test_portable_path_never_exposes_absolute_folders(tmp_path):
+    inside = REPO_ROOT / "checkpoints" / "ft_cs_dialogue_noise_ours" / "best"
+    assert portable_path(inside) == "checkpoints/ft_cs_dialogue_noise_ours/best"
+    outside = tmp_path / "some" / "where" / "ft_cs_dialogue_noise_ours" / "best"
+    outside.mkdir(parents=True)
+    ident = portable_path(outside)
+    assert ident == "external:ft_cs_dialogue_noise_ours/best"
+    assert str(tmp_path) not in ident
+
+
+def _realistic_provenance(checkpoint: Path) -> dict:
+    """The provenance block exactly as export_demo_data.main() builds it (checkpoint part)."""
+    return {"created": "2026-12-09T12:00:00-08:00", "git_commit": "386d4e9",
+            "script": "scripts/export_demo_data.py",
+            "ctc_checkpoint": portable_path(checkpoint), "ctc_label": "B (fine-tuned)",
+            "ctc_best_epoch": 5, "ctc_full_dev_mer": 0.2240, "wandb_run": "yct4kikf",
+            "whisper": "openai/whisper-large-v2", "device": "cuda"}
+
+
+def test_generated_html_contains_no_local_checkpoint_path(tree):
+    ckpt = tree["root"] / "workstation" / "checkpoints" / "ft_cs_dialogue_noise_ours" / "best"
+    ckpt.mkdir(parents=True)
+    data = _page_data(tree, sha256_file(tree["demo"] / "zoom.wav"))
+    data["provenance"] = _realistic_provenance(ckpt)
+    page = builder.build(data, tree["demo"])
+    assert str(tree["root"]) not in page and str(ckpt) not in page
+    for kept in ("yct4kikf", "386d4e9", "external:ft_cs_dialogue_noise_ours/best"):
+        assert kept in page                     # provenance itself is preserved
+
+
+def test_build_refuses_data_with_a_local_path(tree):
+    data = _page_data(tree, sha256_file(tree["demo"] / "zoom.wav"))
+    data["provenance"] = {"ctc_checkpoint": str(REPO_ROOT / "checkpoints" / "best")}
+    with pytest.raises(DemoAudioError, match="local path"):
+        builder.build(data, tree["demo"])
+
+
+def test_export_provenance_uses_portable_checkpoint_path():
+    source = (REPO / "scripts" / "export_demo_data.py").read_text(encoding="utf-8")
+    assert '"ctc_checkpoint": portable_path(ckpt)' in source
+    assert '"ctc_checkpoint": str(ckpt)' not in source
+
 
 def test_html_payload_round_trips_and_cannot_close_the_script_tag(tree):
     data = _page_data(tree, sha256_file(tree["demo"] / "zoom.wav"))

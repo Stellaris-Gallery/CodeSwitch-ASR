@@ -34,6 +34,7 @@ sys.path.insert(0, str(ROOT / "src"))
 from codeswitch_asr.demo_audio import (  # noqa: E402
     DEFAULT_DEMO_DIR,
     DemoAudioError,
+    REPO_ROOT,
     approved_demo_dir,
     read_verified,
     resolve_demo_audio,
@@ -59,6 +60,11 @@ def build(data: dict, audio_dir: Path = DEFAULT_DEMO_DIR, title: str = "CodeSwit
         clip["audio_relpath"] = real.name       # do not ship local folder names in the page
     # "<" is escaped so no text in the data can close or confuse the <script> block
     payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
+    # last line of defense: the page is meant to be shown publicly, so no local folder names
+    for local in {str(REPO_ROOT), str(Path.home()), str(folder)}:
+        if len(local) > 1 and (local in payload or json.dumps(local)[1:-1] in payload):
+            raise DemoAudioError(f"the demo data contains a local path ({local}); "
+                                 "re-run scripts/export_demo_data.py with this version")
     return (TEMPLATE.replace("__TITLE__", html.escape(title))
                     .replace("__DEMO_DATA__", payload))
 

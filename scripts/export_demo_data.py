@@ -59,6 +59,7 @@ from codeswitch_asr.demo_audio import (  # noqa: E402
     DEFAULT_DEMO_DIR,
     DemoAudioError,
     approved_demo_dir,
+    portable_path,
     relative_to_folder,
     resolve_demo_audio,
     sha256_file,
@@ -377,7 +378,9 @@ class WhisperRunner:
                 end = float(end if end is not None else min(start + 0.3, duration))
                 units.append({"text": chunk["text"], "start": start, "end": max(end, start)})
         except Exception as exc:  # timestamps are only for the animation; never fatal
-            note = f"word timestamps failed: {type(exc).__name__}: {exc}"
+            # keep the reason but not local folder names that an exception may mention
+            message = str(exc).replace(str(ROOT), "<repo>").replace(str(Path.home()), "~")
+            note = f"word timestamps failed: {type(exc).__name__}: {message[:200]}"
         return {"text": text, "units": units, "note": note}
 
 
@@ -473,7 +476,8 @@ def main() -> None:
             "created": dt.datetime.now().astimezone().isoformat(timespec="seconds"),
             "git_commit": git_commit(),
             "script": "scripts/export_demo_data.py",
-            "ctc_checkpoint": str(ckpt),
+            # repository-relative (or "external:<run>/<folder>"), never an absolute path
+            "ctc_checkpoint": portable_path(ckpt),
             "ctc_label": args.ctc_label,
             "ctc_best_epoch": best_metrics.get("epoch"),
             "ctc_full_dev_mer": full_dev.get("mer"),
