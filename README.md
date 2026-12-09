@@ -135,7 +135,6 @@ sessions and each condition uses one training seed.
 | `docs/` | Research and technical documentation |
 | `report/` | Final paper, figures, and aggregate evidence |
 | `logs/` | Experiment logs |
-| `transcripts/` | AI usage records |
 | `.devcontainer/arch-latex/` | Arch Linux LaTeX research environment |
 | `pyproject.toml`, `uv.lock` | Python dependency management |
 
@@ -303,7 +302,6 @@ The project authors remain responsible for validating
 the implementation, experimental results, and academic
 claims.
 
-See `transcripts/` for AI usage records.
 
 ## Team
 
