@@ -1,0 +1,184 @@
+% !TeX root = ../report.tex
+
+\subsection{Training Convergence}
+
+All three experimental conditions exhibited
+consistent convergence over five epochs, with
+decreasing training loss, development loss,
+and development MER, as illustrated in
+Fig.~\ref{fig:training-curves}.
+
+Development MER decreased from 49.84\% to
+21.11\% for Condition A, from 58.69\% to
+22.21\% for Condition A-noise, and from
+55.19\% to 22.40\% for Condition B.
+
+These correspond to relative reductions of
+57.64\%, 62.15\%, and 59.40\%, respectively.
+All three conditions achieved their lowest
+observed development MER at epoch five.
+
+Although Condition A-noise achieved the
+lowest final development loss (0.6150),
+Condition A achieved the lowest development
+MER (21.11\%). This demonstrates that lower
+CTC loss does not necessarily correspond to
+lower transcription error rates.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=\textwidth]
+        {figures/training-curves.pdf}
+    \caption{Training convergence across three
+    experimental conditions over five epochs:
+    (a) training loss, (b) development loss,
+    and (c) development mixed error rate.
+    All curves are generated from recorded
+    Weights \& Biases experiment logs.}
+    \label{fig:training-curves}
+\end{figure*}
+
+\subsection{Recognition Performance}
+
+Table~\ref{tab:overall-mer} summarizes recognition
+performance across the three experimental
+conditions on the public and ESP32 datasets.
+
+\begin{table}[t]
+    \centering
+    \caption{Overall MER (\%) across evaluation sets.
+    Lower is better.}
+    \label{tab:overall-mer}
+    \begin{tabular}{lrrr}
+        \toprule
+        Evaluation Set & A & A-noise & B \\
+        \midrule
+        Public Dev
+            & \textbf{21.11} & 22.21 & 22.40 \\
+        Public Test
+            & \textbf{23.27} & 24.28 & 24.68 \\
+        ESP32 Test
+            & 56.85 & 56.88 & \textbf{56.50} \\
+        ESP32 Unflagged
+            & 56.04 & 55.91 & \textbf{55.67} \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Condition A achieved the lowest public test
+MER of 23.27\%, while Conditions A-noise and B
+achieved 24.28\% and 24.68\%, respectively.
+
+On the held-out ESP32 test set, Condition B
+achieved the lowest observed MER of 56.50\%,
+compared with 56.85\% for Condition A and
+56.88\% for Condition A-noise.
+
+Relative to Condition A, Condition B reduced
+ESP32 MER by 0.35 percentage points
+(0.61\% relative), while increasing public
+test MER by 1.41 percentage points
+(6.06\% relative).
+
+The unflagged ESP32 subset exhibited a similar
+pattern, with MER decreasing from 56.04\%
+to 55.67\%.
+
+\subsection{Language-Specific Performance}
+
+Table~\ref{tab:language-mer} compares
+language-specific recognition performance
+on both test datasets.
+
+\begin{table}[t]
+    \centering
+    \caption{Language-specific MER (\%) on the
+    public and ESP32 test sets.}
+    \label{tab:language-mer}
+    \begin{tabular}{llrrr}
+        \toprule
+        Dataset & Lang. & A & A-noise & B \\
+        \midrule
+        \multirow{3}{*}{Public}
+            & CN
+            & \textbf{21.22} & 21.99 & 22.41 \\
+            & EN
+            & \textbf{31.22} & 33.15 & 33.51 \\
+            & MIX
+            & \textbf{22.69} & 23.65 & 24.04 \\
+        \midrule
+        \multirow{3}{*}{ESP32}
+            & CN
+            & 54.27 & 53.78 & \textbf{53.11} \\
+            & EN
+            & 78.23 & \textbf{74.19} & \textbf{74.19} \\
+            & MIX
+            & \textbf{57.97} & 58.43 & 58.24 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+English-only utterances exhibited the highest
+MER across all conditions and both test sets.
+
+On the ESP32 test set, noise augmentation
+reduced English MER by 4.03 percentage points
+relative to Condition A. Adding in-domain
+recordings further reduced Mandarin MER,
+but produced no additional improvement
+in English MER.
+
+Neither augmented condition improved
+code-switched utterance recognition relative
+to Condition A.
+
+\subsection{Statistical Analysis}
+
+Paired bootstrap comparisons were conducted
+using consistent normalized reference transcripts
+across experimental conditions.
+
+A block-bootstrap sensitivity analysis used
+22 contiguous blocks of up to 25 utterances
+within the held-out recording sessions.
+
+The observed MER difference between
+Conditions B and A-noise was $-0.37$
+percentage points, with a block-bootstrap
+95\% confidence interval of $[-1.23, 0.47]$.
+
+As the interval includes zero, the analysis
+provides insufficient evidence of a reliable
+improvement between these conditions.
+
+Given that the held-out dataset contains
+only two conversation sessions, these
+confidence intervals should be interpreted
+as exploratory rather than definitive.
+
+\subsection{Switch-Point and Error Analysis}
+
+Across 241 code-switched utterances containing
+684 language-switch boundaries, all conditions
+exhibited higher error rates near language
+transitions than farther from them.
+
+Within a one-token window, near-switch error
+rates were 63.15\%, 63.94\%, and 62.93\%
+for A, A-noise, and B, respectively,
+compared with 54.94\%, 55.20\%, and 55.50\%
+away from transitions.
+
+The same pattern persisted when insertion
+errors were excluded.
+
+Error decomposition further showed that
+Condition B reduced the number of insertions
+from 863 to 759 relative to Condition A,
+while its deletion rate increased from
+7.55\% to 9.04\%.
+
+Thus, the modest overall MER improvement
+reflects a change in error composition
+rather than uniform improvements across
+error types.

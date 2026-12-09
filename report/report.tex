@@ -12,6 +12,21 @@
 \usepackage{tikz}
 \usepackage{url}
 \usepackage[hidelinks]{hyperref}
+\usepackage{balance}
+
+\hypersetup{
+    pdftitle={
+        Evaluating Data Augmentation and In-Domain
+        Adaptation for Mandarin-English
+        Code-Switching Speech Recognition
+    },
+    pdfauthor={Shaocheng Wu and Yuanrong Shen},
+    pdfsubject={COMP 395 Deep Learning Final Project},
+    pdfkeywords={
+        ASR, Code-Switching, XLS-R,
+        CTC, Data Augmentation, Domain Adaptation
+    }
+}
 
 \graphicspath{{figures/}}
 
@@ -73,6 +88,7 @@ Speech Recognition}
 \label{sec:discussion}
 \input{sections/05-discussion}
 
+\balance
 \section{Conclusion}
 \label{sec:conclusion}
 \input{sections/06-conclusion}
@@ -80,6 +96,6 @@ Speech Recognition}
 % References
 
 \bibliographystyle{IEEEtran}
-% \bibliography{references}
+\bibliography{references}
 
 \end{document}

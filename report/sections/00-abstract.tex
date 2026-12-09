@@ -1,0 +1,22 @@
+% !TeX root = ../report.tex
+
+This study investigates acoustic data augmentation and
+limited in-domain adaptation for Mandarin--English
+code-switching speech recognition using XLS-R-300M
+with Connectionist Temporal Classification.
+Three fine-tuning conditions are compared: clean
+CS-Dialogue training data, acoustically augmented
+public data, and augmented public data combined
+with private ESP32 recordings.
+After five training epochs, the clean baseline
+achieves the lowest public test Mixed Error Rate
+(MER) of 23.27\%, while the in-domain condition
+achieves the lowest observed MER of 56.50\%
+on 527 held-out ESP32 utterances.
+However, paired bootstrap analysis provides
+insufficient evidence of a reliable adaptation
+benefit. All conditions exhibit elevated error
+rates near language-switch boundaries.
+These findings highlight persistent domain
+mismatch and the limitations of acoustic
+augmentation and limited in-domain data.

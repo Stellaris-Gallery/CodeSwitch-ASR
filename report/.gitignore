@@ -20,3 +20,7 @@
 
 # Keep the final compiled report
 !report.pdf
+
+# Report Python environment
+.venv/
+__pycache__/

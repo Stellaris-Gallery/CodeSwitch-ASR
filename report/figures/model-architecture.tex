@@ -1,0 +1,39 @@
+% !TeX root = ../report.tex
+
+\begin{tikzpicture}[
+    block/.style={
+        draw,
+        rounded corners=2pt,
+        align=center,
+        minimum width=5.6cm,
+        minimum height=0.85cm,
+        font=\footnotesize
+    },
+    flow/.style={->, thick}
+]
+
+\node[block, fill=gray!10] (audio) at (0,0)
+    {Raw Speech Waveform\\16 kHz};
+
+\node[block, fill=gray!15] (cnn) at (0,-1.2)
+    {CNN Feature Encoder\\Frozen};
+
+\node[block, fill=blue!10] (encoder) at (0,-2.4)
+    {Transformer Context Encoder\\Fine-tuned};
+
+\node[block, fill=orange!15] (ctc) at (0,-3.6)
+    {Linear CTC Head\\2,951 Tokens};
+
+\node[block, fill=green!10] (decoder) at (0,-4.8)
+    {Greedy CTC Decoding};
+
+\node[block] (output) at (0,-6.0)
+    {Mandarin--English Transcription};
+
+\draw[flow] (audio) -- (cnn);
+\draw[flow] (cnn) -- (encoder);
+\draw[flow] (encoder) -- (ctc);
+\draw[flow] (ctc) -- (decoder);
+\draw[flow] (decoder) -- (output);
+
+\end{tikzpicture}

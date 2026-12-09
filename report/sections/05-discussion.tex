@@ -1,0 +1,55 @@
+% !TeX root = ../report.tex
+
+\subsection{Effectiveness of Data Augmentation}
+
+Room noise and simulated reverberation did not
+improve overall ESP32 recognition performance.
+Despite lower English-only MER, the augmented
+conditions produced higher code-switched MER
+than the clean baseline.
+
+The persistent domain gap may reflect microphone
+characteristics, recording distance, speaking style,
+and linguistic differences not adequately represented
+by our augmentation strategy.
+
+\subsection{Effectiveness of In-Domain Adaptation}
+
+Adding private recordings slightly reduced ESP32
+MER while increasing public test MER, suggesting
+a possible adaptation--generalization trade-off.
+However, the bootstrap intervals include zero.
+
+The limited proportion of private training data
+and absence of oversampling may have restricted
+its influence on optimization. This explanation
+requires further controlled experiments.
+
+Error decomposition indicates that fewer insertions
+were accompanied by more deletions, rather than
+uniform recognition improvements.
+
+\subsection{Limitations}
+
+Only two held-out recording sessions and one
+training seed per condition were available,
+limiting statistical inference and assessment
+of run-to-run variability. The English-only
+test subset contains only 32 utterances.
+
+Development MER continued decreasing at epoch
+five, so the training budget may have limited
+performance. Greedy CTC decoding also lacks
+external language-model assistance.
+
+\subsection{Future Work}
+
+Future experiments should prioritize diverse
+in-domain recordings, balanced sampling,
+device-specific augmentation, longer training,
+and multiple random seeds.
+
+Given the elevated error rates near language
+transitions, switch-aware training and
+language-model-assisted beam search warrant
+further investigation.
