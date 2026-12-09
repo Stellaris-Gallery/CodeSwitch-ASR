@@ -1,0 +1,1896 @@
+{
+  "title": "Whisper large-v2 zero-shot reference and fine-tuned conditions on the held-out ESP32 test set: aggregate evidence for the COMP 395 paper (PR #29)",
+  "status": "verified: every value under 'results' is copied programmatically from the original analysis output (see provenance.source_output); nothing was retyped by hand",
+  "privacy": {
+    "contains": "aggregate counts, rates, confidence intervals and p-values only",
+    "excluded": [
+      "participant transcripts",
+      "model hypotheses / raw predictions",
+      "utterance IDs",
+      "audio",
+      "local file paths of private data"
+    ]
+  },
+  "units": "rates, MER values, differences and CI bounds are fractions (0.4904 = 49.04%); counts are integers",
+  "provenance": {
+    "source_output": {
+      "file": "outputs/analysis/esp32_test/summary.json (local, git-ignored)",
+      "sha256": "7f43dd24bc77ef62ac176f51bfeb5ccebce3404ab571a2173151c19535bae70f",
+      "written_utc": "2026-12-05T05:21:37Z (file modification time)"
+    },
+    "analysis_script": "scripts/analyze_conditions.py with src/codeswitch_asr/analysis.py",
+    "analysis_code_version": {
+      "value": "9ed5f8a (merged to main as 60124a7)",
+      "basis": "summary.json contains the cluster_bootstrap section introduced in 9ed5f8a and was written ~2 min before that commit; analysis.py, analyze_conditions.py and normalize.py are identical in 9ed5f8a and 60124a7. The commit hash itself is not recorded inside summary.json."
+    },
+    "invocation": "--pred Whisper=<hyps.csv>:hyp_raw --pred A=<predictions.csv> --pred A-noise=<predictions.csv> --pred B=<predictions.csv> --pair B:A-noise --pair A-noise:A --pair B:A --pair A:Whisper --exclude-runaway-of Whisper (defaults: --bootstrap 10000 --seed 0 --cluster-column session --block-size 25)",
+    "test_set": {
+      "name": "ESP32 held-out test set, sessions 3-4",
+      "manifest": "recordings/ours/test_manifest.csv (private, not distributed)",
+      "n_manifest": 527,
+      "n_scored": 527,
+      "dropped_empty_reference": 0
+    },
+    "inputs": {
+      "Whisper": {
+        "model": "openai/whisper-large-v2, zero-shot (no fine-tuning)",
+        "output": "outputs/zeroshot/whisper-large-v2_lang-auto_test_manifest/hyps.csv",
+        "column": "hyp_raw (variant 'raw', no digit suppression)",
+        "language": "auto-detected (from the output folder name)"
+      },
+      "A": {
+        "checkpoint": "checkpoints/ft_cs_dialogue_validated/best",
+        "wandb_run": "2mwhcmeh"
+      },
+      "A-noise": {
+        "checkpoint": "checkpoints/ft_cs_dialogue_noise/best",
+        "wandb_run": "luk6jqpk"
+      },
+      "B": {
+        "checkpoint": "checkpoints/ft_cs_dialogue_noise_ours/best",
+        "wandb_run": "yct4kikf"
+      },
+      "notes": "checkpoint folders are taken from the prediction file names; W&B run IDs are from the project's W&B records (report/evidence/wandb_summary.json), not from summary.json",
+      "coverage_check_all_models": "527 rows each, 0 missing IDs, 0 extra IDs, 0 reference mismatches against the manifest after normalization"
+    },
+    "reference_transcripts": "held-out references were created by manually correcting Whisper large-v2 drafts; this may favor Whisper, especially for substitutions and deletions"
+  },
+  "methods": {
+    "mer": {
+      "definition": "(S + D + I) / N, corpus level: errors and reference tokens summed over utterances before dividing",
+      "tokenization": "codeswitch_asr.normalize.tokenize: 1 token = 1 Chinese character or 1 English word (tags and punctuation removed, Traditional->Simplified, English upper-cased, runs of single letters merged)",
+      "alignment": "jiwer.process_words on normalized tokens; an empty hypothesis counts every reference token as a deletion"
+    },
+    "subsets": {
+      "CN / EN / MIX": "utterance-level language tag of the reference (Mandarin-only / English-only / code-switched)",
+      "unflagged": "utterances with neither has_name nor has_overlap set in the manifest (489 of 527)",
+      "session 3 / session 4": "the two held-out conversations"
+    },
+    "bootstrap": {
+      "resampling_unit": "utterance (paired: the same resampled utterances are used for both conditions of a pair)",
+      "n_resamples": 10000,
+      "seed": 0,
+      "rng": "numpy.random.default_rng(seed).multinomial; each subset draws its own weights from seed 0",
+      "statistic": "corpus-level MER (or MER difference) of each resample",
+      "ci_method": "95% percentile interval: 2.5% and 97.5% quantiles of the resampled statistic (numpy.quantile, default linear interpolation)",
+      "caveat": "utterances within a conversation are not independent, so utterance-level intervals are likely too narrow"
+    },
+    "p_value": {
+      "method": "two-sided bootstrap approximation: p = 2 * min(share of resampled differences <= 0, share >= 0), capped at 1",
+      "resolution": "1/10,000; a reported 0.0 means p < 0.0001",
+      "multiple_comparisons": "no correction applied; subgroup and session p-values are exploratory"
+    },
+    "cluster_bootstrap": {
+      "description": "sensitivity check: resample whole groups with replacement, same groups for both conditions",
+      "schemes": {
+        "session": "2 groups (sessions 3 and 4)",
+        "blocks of 25": "consecutive runs of up to 25 utterances within a session, in time order"
+      },
+      "reliability_rule": "intervals flagged unreliable when fewer than 10 groups"
+    },
+    "runaway_utterance": {
+      "definition": "an utterance whose insertions exceed its number of reference tokens (I > N_ref), computed per model from that model's own errors",
+      "sensitivity_analysis": "'excl. Whisper runaway' removes the utterances that are runaway for WHISPER from every model's scores (same 520 utterances for all four models)",
+      "role": "secondary sensitivity analysis; the full 527-utterance set is the primary comparison"
+    },
+    "empty_hypothesis": "hypothesis that is empty after normalization (all reference tokens deleted, no substitutions or insertions)",
+    "switch_points": {
+      "switch_boundary": "boundary between a Chinese and an English token in the REFERENCE (code-switched utterances only)",
+      "window": "window w: reference tokens within w of a boundary are 'near' (w=0: the two touching tokens; w=1: two on each side)",
+      "charging": "substitutions/deletions are charged to their reference token; an insertion is charged to the gap where it occurs and counts as near if the gap is within w gaps of a boundary",
+      "rates": "errors / reference tokens in that region; near + far errors = the MER numerator, nothing double counted",
+      "paper_uses": "w=1 (with insertions and substitutions+deletions only)"
+    }
+  },
+  "results": {
+    "primary_full_test_set_527": {
+      "Whisper": {
+        "all": {
+          "mer": 0.4904228855721393,
+          "substitutions": 889,
+          "deletions": 1059,
+          "insertions": 1995,
+          "n_ref_tokens": 8040,
+          "n_utts": 527,
+          "ci95_percentile": [
+            0.28979679801883296,
+            0.7696678589093695
+          ]
+        },
+        "CN": {
+          "mer": 0.6450885668276972,
+          "substitutions": 353,
+          "deletions": 328,
+          "insertions": 1322,
+          "n_ref_tokens": 3105,
+          "n_utts": 254,
+          "ci95_percentile": [
+            0.2213227504795901,
+            1.3145638516066687
+          ]
+        },
+        "EN": {
+          "mer": 0.28225806451612906,
+          "substitutions": 23,
+          "deletions": 6,
+          "insertions": 6,
+          "n_ref_tokens": 124,
+          "n_utts": 32,
+          "ci95_percentile": [
+            0.17333070866141737,
+            0.43809791332263237
+          ]
+        },
+        "MIX": {
+          "mer": 0.39596757430887547,
+          "substitutions": 513,
+          "deletions": 725,
+          "insertions": 667,
+          "n_ref_tokens": 4811,
+          "n_utts": 241,
+          "ci95_percentile": [
+            0.2681253337166797,
+            0.5666093499187227
+          ]
+        }
+      },
+      "A": {
+        "all": {
+          "mer": 0.5685323383084577,
+          "substitutions": 3101,
+          "deletions": 607,
+          "insertions": 863,
+          "n_ref_tokens": 8040,
+          "n_utts": 527,
+          "ci95_percentile": [
+            0.546640641462439,
+            0.5908209894795147
+          ]
+        },
+        "CN": {
+          "mer": 0.5426731078904992,
+          "substitutions": 1141,
+          "deletions": 235,
+          "insertions": 309,
+          "n_ref_tokens": 3105,
+          "n_utts": 254,
+          "ci95_percentile": [
+            0.5117571325904658,
+            0.5755027209744085
+          ]
+        },
+        "EN": {
+          "mer": 0.782258064516129,
+          "substitutions": 73,
+          "deletions": 6,
+          "insertions": 18,
+          "n_ref_tokens": 124,
+          "n_utts": 32,
+          "ci95_percentile": [
+            0.6335877862595419,
+            0.9838804927609854
+          ]
+        },
+        "MIX": {
+          "mer": 0.5797131573477448,
+          "substitutions": 1887,
+          "deletions": 366,
+          "insertions": 536,
+          "n_ref_tokens": 4811,
+          "n_utts": 241,
+          "ci95_percentile": [
+            0.5503045060972519,
+            0.609378564297562
+          ]
+        }
+      },
+      "A-noise": {
+        "all": {
+          "mer": 0.5687810945273631,
+          "substitutions": 3061,
+          "deletions": 663,
+          "insertions": 849,
+          "n_ref_tokens": 8040,
+          "n_utts": 527,
+          "ci95_percentile": [
+            0.5476332431913687,
+            0.5908721751096995
+          ]
+        },
+        "CN": {
+          "mer": 0.537842190016103,
+          "substitutions": 1118,
+          "deletions": 252,
+          "insertions": 300,
+          "n_ref_tokens": 3105,
+          "n_utts": 254,
+          "ci95_percentile": [
+            0.5074832116976058,
+            0.5704987779684279
+          ]
+        },
+        "EN": {
+          "mer": 0.7419354838709677,
+          "substitutions": 69,
+          "deletions": 8,
+          "insertions": 15,
+          "n_ref_tokens": 124,
+          "n_utts": 32,
+          "ci95_percentile": [
+            0.639344262295082,
+            0.8750258264462806
+          ]
+        },
+        "MIX": {
+          "mer": 0.5842860112242777,
+          "substitutions": 1874,
+          "deletions": 403,
+          "insertions": 534,
+          "n_ref_tokens": 4811,
+          "n_utts": 241,
+          "ci95_percentile": [
+            0.5553259665890331,
+            0.6134066104337673
+          ]
+        }
+      },
+      "B": {
+        "all": {
+          "mer": 0.5650497512437811,
+          "substitutions": 3057,
+          "deletions": 727,
+          "insertions": 759,
+          "n_ref_tokens": 8040,
+          "n_utts": 527,
+          "ci95_percentile": [
+            0.5446293308964133,
+            0.5861376907765351
+          ]
+        },
+        "CN": {
+          "mer": 0.5310789049919484,
+          "substitutions": 1094,
+          "deletions": 289,
+          "insertions": 266,
+          "n_ref_tokens": 3105,
+          "n_utts": 254,
+          "ci95_percentile": [
+            0.5020929659161193,
+            0.5609430759369062
+          ]
+        },
+        "EN": {
+          "mer": 0.7419354838709677,
+          "substitutions": 71,
+          "deletions": 11,
+          "insertions": 10,
+          "n_ref_tokens": 124,
+          "n_utts": 32,
+          "ci95_percentile": [
+            0.6370357686453577,
+            0.8636363636363636
+          ]
+        },
+        "MIX": {
+          "mer": 0.582415298274787,
+          "substitutions": 1892,
+          "deletions": 427,
+          "insertions": 483,
+          "n_ref_tokens": 4811,
+          "n_utts": 241,
+          "ci95_percentile": [
+            0.5542418479612543,
+            0.6108983666061706
+          ]
+        }
+      }
+    },
+    "unflagged_subset_489": {
+      "Whisper": {
+        "mer": 0.49849972722313146,
+        "substitutions": 798,
+        "deletions": 908,
+        "insertions": 1949,
+        "n_ref_tokens": 7332,
+        "n_utts": 489,
+        "ci95_percentile": [
+          0.2790999079598132,
+          0.8084532963982632
+        ]
+      },
+      "A": {
+        "mer": 0.5604200763775232,
+        "substitutions": 2810,
+        "deletions": 562,
+        "insertions": 737,
+        "n_ref_tokens": 7332,
+        "n_utts": 489,
+        "ci95_percentile": [
+          0.5386073790508107,
+          0.5825972964106197
+        ]
+      },
+      "A-noise": {
+        "mer": 0.5590561920349154,
+        "substitutions": 2766,
+        "deletions": 610,
+        "insertions": 723,
+        "n_ref_tokens": 7332,
+        "n_utts": 489,
+        "ci95_percentile": [
+          0.5374996801432957,
+          0.5811233839115404
+        ]
+      },
+      "B": {
+        "mer": 0.5567375886524822,
+        "substitutions": 2766,
+        "deletions": 667,
+        "insertions": 649,
+        "n_ref_tokens": 7332,
+        "n_utts": 489,
+        "ci95_percentile": [
+          0.535656553725702,
+          0.5779660450385131
+        ]
+      }
+    },
+    "per_session": {
+      "Whisper": {
+        "session 3": {
+          "mer": 0.35276967930029157,
+          "substitutions": 432,
+          "deletions": 480,
+          "insertions": 298,
+          "n_ref_tokens": 3430,
+          "n_utts": 267,
+          "ci95_percentile": [
+            0.2589421568681375,
+            0.509936620750293
+          ]
+        },
+        "session 4": {
+          "mer": 0.5928416485900216,
+          "substitutions": 457,
+          "deletions": 579,
+          "insertions": 1697,
+          "n_ref_tokens": 4610,
+          "n_utts": 260,
+          "ci95_percentile": [
+            0.2596966227501619,
+            1.0799601003191974
+          ]
+        }
+      },
+      "A": {
+        "session 3": {
+          "mer": 0.5816326530612245,
+          "substitutions": 1339,
+          "deletions": 289,
+          "insertions": 367,
+          "n_ref_tokens": 3430,
+          "n_utts": 267,
+          "ci95_percentile": [
+            0.5500591827340419,
+            0.6148157244213297
+          ]
+        },
+        "session 4": {
+          "mer": 0.5587852494577007,
+          "substitutions": 1762,
+          "deletions": 318,
+          "insertions": 496,
+          "n_ref_tokens": 4610,
+          "n_utts": 260,
+          "ci95_percentile": [
+            0.530373354045697,
+            0.5890177802252357
+          ]
+        }
+      },
+      "A-noise": {
+        "session 3": {
+          "mer": 0.5836734693877551,
+          "substitutions": 1334,
+          "deletions": 301,
+          "insertions": 367,
+          "n_ref_tokens": 3430,
+          "n_utts": 267,
+          "ci95_percentile": [
+            0.5525140647692645,
+            0.6155964728945498
+          ]
+        },
+        "session 4": {
+          "mer": 0.557700650759219,
+          "substitutions": 1727,
+          "deletions": 362,
+          "insertions": 482,
+          "n_ref_tokens": 4610,
+          "n_utts": 260,
+          "ci95_percentile": [
+            0.5295496816173578,
+            0.5874980246887236
+          ]
+        }
+      },
+      "B": {
+        "session 3": {
+          "mer": 0.5693877551020409,
+          "substitutions": 1304,
+          "deletions": 343,
+          "insertions": 306,
+          "n_ref_tokens": 3430,
+          "n_utts": 267,
+          "ci95_percentile": [
+            0.5399581512320747,
+            0.6000586945857233
+          ]
+        },
+        "session 4": {
+          "mer": 0.561822125813449,
+          "substitutions": 1753,
+          "deletions": 384,
+          "insertions": 453,
+          "n_ref_tokens": 4610,
+          "n_utts": 260,
+          "ci95_percentile": [
+            0.5343997934969595,
+            0.5905303757671598
+          ]
+        }
+      }
+    },
+    "runaway": {
+      "per_model": {
+        "Whisper": {
+          "runaway_utterances": 7,
+          "runaway_insertions": 1838,
+          "insertions_top1": 817,
+          "insertions_top5_share": 0.9182957393483709,
+          "empty_hypotheses": 22
+        },
+        "A": {
+          "runaway_utterances": 7,
+          "runaway_insertions": 56,
+          "insertions_top1": 21,
+          "insertions_top5_share": 0.10081112398609501,
+          "empty_hypotheses": 3
+        },
+        "A-noise": {
+          "runaway_utterances": 7,
+          "runaway_insertions": 46,
+          "insertions_top1": 22,
+          "insertions_top5_share": 0.09658421672555949,
+          "empty_hypotheses": 1
+        },
+        "B": {
+          "runaway_utterances": 6,
+          "runaway_insertions": 30,
+          "insertions_top1": 16,
+          "insertions_top5_share": 0.09617918313570488,
+          "empty_hypotheses": 4
+        }
+      },
+      "whisper_runaway_by_subgroup": {
+        "all": 7,
+        "CN": 3,
+        "EN": 1,
+        "MIX": 3
+      },
+      "notes": "insertions_top1 = insertions in the single worst utterance; insertions_top5_share = share of all insertions from the 5 worst utterances"
+    },
+    "sensitivity_excluding_7_whisper_runaway_520": {
+      "Whisper": {
+        "all": {
+          "mer": 0.2570926437358775,
+          "substitutions": 832,
+          "deletions": 1059,
+          "insertions": 157,
+          "n_ref_tokens": 7966,
+          "n_utts": 520,
+          "ci95_percentile": [
+            0.2312002872764261,
+            0.2850403732929363
+          ]
+        },
+        "CN": {
+          "mer": 0.23626909327266818,
+          "substitutions": 334,
+          "deletions": 328,
+          "insertions": 65,
+          "n_ref_tokens": 3077,
+          "n_utts": 251,
+          "ci95_percentile": [
+            0.20273403605746054,
+            0.27349320905717617
+          ]
+        },
+        "EN": {
+          "mer": 0.2601626016260163,
+          "substitutions": 22,
+          "deletions": 6,
+          "insertions": 4,
+          "n_ref_tokens": 123,
+          "n_utts": 31,
+          "ci95_percentile": [
+            0.15862068965517243,
+            0.4090998568360772
+          ]
+        },
+        "MIX": {
+          "mer": 0.27045740663029794,
+          "substitutions": 476,
+          "deletions": 725,
+          "insertions": 88,
+          "n_ref_tokens": 4766,
+          "n_utts": 238,
+          "ci95_percentile": [
+            0.23492346037862205,
+            0.3115516859654172
+          ]
+        }
+      },
+      "A": {
+        "all": {
+          "mer": 0.5676625659050967,
+          "substitutions": 3067,
+          "deletions": 601,
+          "insertions": 854,
+          "n_ref_tokens": 7966,
+          "n_utts": 520,
+          "ci95_percentile": [
+            0.5460522390403215,
+            0.5902267013276473
+          ]
+        },
+        "CN": {
+          "mer": 0.5404614884627884,
+          "substitutions": 1125,
+          "deletions": 235,
+          "insertions": 303,
+          "n_ref_tokens": 3077,
+          "n_utts": 251,
+          "ci95_percentile": [
+            0.5093799450656805,
+            0.5721839908253523
+          ]
+        },
+        "EN": {
+          "mer": 0.7723577235772358,
+          "substitutions": 72,
+          "deletions": 6,
+          "insertions": 17,
+          "n_ref_tokens": 123,
+          "n_utts": 31,
+          "ci95_percentile": [
+            0.6183206106870229,
+            0.9780279503105589
+          ]
+        },
+        "MIX": {
+          "mer": 0.5799412505245489,
+          "substitutions": 1870,
+          "deletions": 360,
+          "insertions": 534,
+          "n_ref_tokens": 4766,
+          "n_utts": 238,
+          "ci95_percentile": [
+            0.5510723453232644,
+            0.6099844990315292
+          ]
+        }
+      },
+      "A-noise": {
+        "all": {
+          "mer": 0.5674114988701984,
+          "substitutions": 3025,
+          "deletions": 655,
+          "insertions": 840,
+          "n_ref_tokens": 7966,
+          "n_utts": 520,
+          "ci95_percentile": [
+            0.5462305734359258,
+            0.5894265416906762
+          ]
+        },
+        "CN": {
+          "mer": 0.5355866103347416,
+          "substitutions": 1102,
+          "deletions": 251,
+          "insertions": 295,
+          "n_ref_tokens": 3077,
+          "n_utts": 251,
+          "ci95_percentile": [
+            0.5050344847194563,
+            0.5670794466889336
+          ]
+        },
+        "EN": {
+          "mer": 0.7235772357723578,
+          "substitutions": 68,
+          "deletions": 8,
+          "insertions": 13,
+          "n_ref_tokens": 123,
+          "n_utts": 31,
+          "ci95_percentile": [
+            0.6212121212121212,
+            0.8493187509206067
+          ]
+        },
+        "MIX": {
+          "mer": 0.5839278220730172,
+          "substitutions": 1855,
+          "deletions": 396,
+          "insertions": 532,
+          "n_ref_tokens": 4766,
+          "n_utts": 238,
+          "ci95_percentile": [
+            0.5552201147859681,
+            0.6138193501329707
+          ]
+        }
+      },
+      "B": {
+        "all": {
+          "mer": 0.5640220938990711,
+          "substitutions": 3023,
+          "deletions": 720,
+          "insertions": 750,
+          "n_ref_tokens": 7966,
+          "n_utts": 520,
+          "ci95_percentile": [
+            0.5438800218617159,
+            0.5850932024670127
+          ]
+        },
+        "CN": {
+          "mer": 0.5281117972050698,
+          "substitutions": 1077,
+          "deletions": 288,
+          "insertions": 260,
+          "n_ref_tokens": 3077,
+          "n_utts": 251,
+          "ci95_percentile": [
+            0.49920135293185847,
+            0.5574264096889708
+          ]
+        },
+        "EN": {
+          "mer": 0.7235772357723578,
+          "substitutions": 70,
+          "deletions": 11,
+          "insertions": 8,
+          "n_ref_tokens": 123,
+          "n_utts": 31,
+          "ci95_percentile": [
+            0.6213555457487496,
+            0.8372140291170354
+          ]
+        },
+        "MIX": {
+          "mer": 0.583088543852287,
+          "substitutions": 1876,
+          "deletions": 421,
+          "insertions": 482,
+          "n_ref_tokens": 4766,
+          "n_utts": 238,
+          "ci95_percentile": [
+            0.5551625121789185,
+            0.6118292519254909
+          ]
+        }
+      }
+    },
+    "paired_bootstrap": {
+      "B - A-noise": {
+        "definition": "MER(B) - MER(A-noise) on the same utterances; negative = B better",
+        "subsets": {
+          "ALL": {
+            "diff": -0.0037313432835820895,
+            "ci95_percentile": [
+              -0.01259766120985065,
+              0.004952121700093088
+            ],
+            "p_bootstrap": 0.4016,
+            "n_boot": 10000,
+            "utts_first_better": 165,
+            "utts_second_better": 152,
+            "utts_tied": 210
+          },
+          "CN": {
+            "diff": -0.00676328502415459,
+            "ci95_percentile": [
+              -0.023002991359123735,
+              0.008765617351757944
+            ],
+            "p_bootstrap": 0.407,
+            "n_boot": 10000,
+            "utts_first_better": 75,
+            "utts_second_better": 70,
+            "utts_tied": 109
+          },
+          "EN": {
+            "diff": 0.0,
+            "ci95_percentile": [
+              -0.0625,
+              0.05738147187168292
+            ],
+            "p_bootstrap": 1.0,
+            "n_boot": 10000,
+            "utts_first_better": 6,
+            "utts_second_better": 5,
+            "utts_tied": 21
+          },
+          "MIX": {
+            "diff": -0.0018707129494907504,
+            "ci95_percentile": [
+              -0.01256853997803594,
+              0.008874688164641903
+            ],
+            "p_bootstrap": 0.7466,
+            "n_boot": 10000,
+            "utts_first_better": 84,
+            "utts_second_better": 77,
+            "utts_tied": 80
+          },
+          "unflagged": {
+            "diff": -0.0023186033824331696,
+            "ci95_percentile": [
+              -0.011888979574627432,
+              0.007283598117064288
+            ],
+            "p_bootstrap": 0.6262,
+            "n_boot": 10000,
+            "utts_first_better": 147,
+            "utts_second_better": 143,
+            "utts_tied": 199
+          },
+          "session 3": {
+            "diff": -0.014285714285714285,
+            "ci95_percentile": [
+              -0.028318140584829884,
+              -0.0006051279937283247
+            ],
+            "p_bootstrap": 0.0444,
+            "n_boot": 10000,
+            "utts_first_better": 90,
+            "utts_second_better": 68,
+            "utts_tied": 109
+          },
+          "session 4": {
+            "diff": 0.004121475054229935,
+            "ci95_percentile": [
+              -0.007525726771956941,
+              0.015520263581968546
+            ],
+            "p_bootstrap": 0.5112,
+            "n_boot": 10000,
+            "utts_first_better": 75,
+            "utts_second_better": 84,
+            "utts_tied": 101
+          },
+          "ALL excl. Whisper runaway": {
+            "diff": -0.003389404971127291,
+            "ci95_percentile": [
+              -0.012240968127038546,
+              0.005505583622550202
+            ],
+            "p_bootstrap": 0.4692,
+            "n_boot": 10000,
+            "utts_first_better": 164,
+            "utts_second_better": 150,
+            "utts_tied": 206
+          },
+          "CN excl. Whisper runaway": {
+            "diff": -0.007474813129671758,
+            "ci95_percentile": [
+              -0.023541832766623912,
+              0.007961063482343333
+            ],
+            "p_bootstrap": 0.3552,
+            "n_boot": 10000,
+            "utts_first_better": 75,
+            "utts_second_better": 69,
+            "utts_tied": 107
+          },
+          "EN excl. Whisper runaway": {
+            "diff": 0.0,
+            "ci95_percentile": [
+              -0.06422018348623854,
+              0.05785123966942149
+            ],
+            "p_bootstrap": 1.0,
+            "n_boot": 10000,
+            "utts_first_better": 6,
+            "utts_second_better": 5,
+            "utts_tied": 20
+          },
+          "MIX excl. Whisper runaway": {
+            "diff": -0.000839278220730172,
+            "ci95_percentile": [
+              -0.01140735397395153,
+              0.009694353829424915
+            ],
+            "p_bootstrap": 0.881,
+            "n_boot": 10000,
+            "utts_first_better": 83,
+            "utts_second_better": 76,
+            "utts_tied": 79
+          }
+        }
+      },
+      "A-noise - A": {
+        "definition": "MER(A-noise) - MER(A) on the same utterances; negative = A-noise better",
+        "subsets": {
+          "ALL": {
+            "diff": 0.0002487562189054726,
+            "ci95_percentile": [
+              -0.0078125,
+              0.008242380952380944
+            ],
+            "p_bootstrap": 0.9774,
+            "n_boot": 10000,
+            "utts_first_better": 156,
+            "utts_second_better": 148,
+            "utts_tied": 223
+          },
+          "CN": {
+            "diff": -0.004830917874396135,
+            "ci95_percentile": [
+              -0.018472516746210067,
+              0.008945164619491054
+            ],
+            "p_bootstrap": 0.4894,
+            "n_boot": 10000,
+            "utts_first_better": 75,
+            "utts_second_better": 62,
+            "utts_tied": 117
+          },
+          "EN": {
+            "diff": -0.04032258064516129,
+            "ci95_percentile": [
+              -0.15672007609013752,
+              0.05426356589147287
+            ],
+            "p_bootstrap": 0.484,
+            "n_boot": 10000,
+            "utts_first_better": 8,
+            "utts_second_better": 7,
+            "utts_tied": 17
+          },
+          "MIX": {
+            "diff": 0.004572853876532945,
+            "ci95_percentile": [
+              -0.0055271582899215285,
+              0.014610070311758778
+            ],
+            "p_bootstrap": 0.3772,
+            "n_boot": 10000,
+            "utts_first_better": 73,
+            "utts_second_better": 79,
+            "utts_tied": 89
+          },
+          "unflagged": {
+            "diff": -0.001363884342607747,
+            "ci95_percentile": [
+              -0.009871498270421612,
+              0.007076799367218528
+            ],
+            "p_bootstrap": 0.7672,
+            "n_boot": 10000,
+            "utts_first_better": 145,
+            "utts_second_better": 137,
+            "utts_tied": 207
+          },
+          "session 3": {
+            "diff": 0.0020408163265306124,
+            "ci95_percentile": [
+              -0.011271687935736692,
+              0.01568035751334427
+            ],
+            "p_bootstrap": 0.7896,
+            "n_boot": 10000,
+            "utts_first_better": 75,
+            "utts_second_better": 76,
+            "utts_tied": 116
+          },
+          "session 4": {
+            "diff": -0.0010845986984815619,
+            "ci95_percentile": [
+              -0.011072139635517281,
+              0.008857332585690018
+            ],
+            "p_bootstrap": 0.8678,
+            "n_boot": 10000,
+            "utts_first_better": 81,
+            "utts_second_better": 72,
+            "utts_tied": 107
+          },
+          "ALL excl. Whisper runaway": {
+            "diff": -0.00025106703489831785,
+            "ci95_percentile": [
+              -0.008314064951714831,
+              0.007688728430623694
+            ],
+            "p_bootstrap": 0.9386,
+            "n_boot": 10000,
+            "utts_first_better": 155,
+            "utts_second_better": 143,
+            "utts_tied": 222
+          },
+          "CN excl. Whisper runaway": {
+            "diff": -0.004874878128046799,
+            "ci95_percentile": [
+              -0.018408747186983692,
+              0.00880372467569114
+            ],
+            "p_bootstrap": 0.5052,
+            "n_boot": 10000,
+            "utts_first_better": 74,
+            "utts_second_better": 60,
+            "utts_tied": 117
+          },
+          "EN excl. Whisper runaway": {
+            "diff": -0.04878048780487805,
+            "ci95_percentile": [
+              -0.1650485436893204,
+              0.045112781954887216
+            ],
+            "p_bootstrap": 0.3798,
+            "n_boot": 10000,
+            "utts_first_better": 8,
+            "utts_second_better": 6,
+            "utts_tied": 17
+          },
+          "MIX excl. Whisper runaway": {
+            "diff": 0.003986571548468317,
+            "ci95_percentile": [
+              -0.00586125124810788,
+              0.013941022150760379
+            ],
+            "p_bootstrap": 0.4424,
+            "n_boot": 10000,
+            "utts_first_better": 73,
+            "utts_second_better": 77,
+            "utts_tied": 88
+          }
+        }
+      },
+      "B - A": {
+        "definition": "MER(B) - MER(A) on the same utterances; negative = B better",
+        "subsets": {
+          "ALL": {
+            "diff": -0.003482587064676617,
+            "ci95_percentile": [
+              -0.013042560761665295,
+              0.005819004353917069
+            ],
+            "p_bootstrap": 0.4602,
+            "n_boot": 10000,
+            "utts_first_better": 172,
+            "utts_second_better": 163,
+            "utts_tied": 192
+          },
+          "CN": {
+            "diff": -0.011594202898550725,
+            "ci95_percentile": [
+              -0.029219715984472715,
+              0.004107690606225214
+            ],
+            "p_bootstrap": 0.1722,
+            "n_boot": 10000,
+            "utts_first_better": 77,
+            "utts_second_better": 74,
+            "utts_tied": 103
+          },
+          "EN": {
+            "diff": -0.04032258064516129,
+            "ci95_percentile": [
+              -0.16483516483516483,
+              0.05769628099173548
+            ],
+            "p_bootstrap": 0.49,
+            "n_boot": 10000,
+            "utts_first_better": 8,
+            "utts_second_better": 6,
+            "utts_tied": 18
+          },
+          "MIX": {
+            "diff": 0.0027021409270421948,
+            "ci95_percentile": [
+              -0.008084097716272333,
+              0.01385637864492051
+            ],
+            "p_bootstrap": 0.6556,
+            "n_boot": 10000,
+            "utts_first_better": 87,
+            "utts_second_better": 83,
+            "utts_tied": 71
+          },
+          "unflagged": {
+            "diff": -0.0036824877250409165,
+            "ci95_percentile": [
+              -0.013636034325990419,
+              0.005955171377942102
+            ],
+            "p_bootstrap": 0.4584,
+            "n_boot": 10000,
+            "utts_first_better": 157,
+            "utts_second_better": 149,
+            "utts_tied": 183
+          },
+          "session 3": {
+            "diff": -0.012244897959183673,
+            "ci95_percentile": [
+              -0.028131740429980304,
+              0.0031586679236524323
+            ],
+            "p_bootstrap": 0.1344,
+            "n_boot": 10000,
+            "utts_first_better": 87,
+            "utts_second_better": 80,
+            "utts_tied": 100
+          },
+          "session 4": {
+            "diff": 0.003036876355748373,
+            "ci95_percentile": [
+              -0.008275729283668931,
+              0.014353477427671842
+            ],
+            "p_bootstrap": 0.6288,
+            "n_boot": 10000,
+            "utts_first_better": 85,
+            "utts_second_better": 83,
+            "utts_tied": 92
+          },
+          "ALL excl. Whisper runaway": {
+            "diff": -0.003640472006025609,
+            "ci95_percentile": [
+              -0.0132526430685423,
+              0.0057669301557338355
+            ],
+            "p_bootstrap": 0.4558,
+            "n_boot": 10000,
+            "utts_first_better": 171,
+            "utts_second_better": 159,
+            "utts_tied": 190
+          },
+          "CN excl. Whisper runaway": {
+            "diff": -0.012349691257718558,
+            "ci95_percentile": [
+              -0.029066207343774773,
+              0.004406846617058847
+            ],
+            "p_bootstrap": 0.1532,
+            "n_boot": 10000,
+            "utts_first_better": 77,
+            "utts_second_better": 72,
+            "utts_tied": 102
+          },
+          "EN excl. Whisper runaway": {
+            "diff": -0.04878048780487805,
+            "ci95_percentile": [
+              -0.17347149603643108,
+              0.05185425685425682
+            ],
+            "p_bootstrap": 0.4074,
+            "n_boot": 10000,
+            "utts_first_better": 8,
+            "utts_second_better": 5,
+            "utts_tied": 18
+          },
+          "MIX excl. Whisper runaway": {
+            "diff": 0.003147293327738145,
+            "ci95_percentile": [
+              -0.007908887423859689,
+              0.014355098848393024
+            ],
+            "p_bootstrap": 0.5876,
+            "n_boot": 10000,
+            "utts_first_better": 86,
+            "utts_second_better": 82,
+            "utts_tied": 70
+          }
+        }
+      },
+      "A - Whisper": {
+        "definition": "MER(A) - MER(Whisper) on the same utterances; negative = A better",
+        "subsets": {
+          "ALL": {
+            "diff": 0.0781094527363184,
+            "ci95_percentile": [
+              -0.2003112600549631,
+              0.2794518471268033
+            ],
+            "p_bootstrap": 0.4972,
+            "n_boot": 10000,
+            "utts_first_better": 96,
+            "utts_second_better": 368,
+            "utts_tied": 63
+          },
+          "CN": {
+            "diff": -0.10241545893719807,
+            "ci95_percentile": [
+              -0.7697373476913327,
+              0.3244060755633657
+            ],
+            "p_bootstrap": 0.8878,
+            "n_boot": 10000,
+            "utts_first_better": 50,
+            "utts_second_better": 168,
+            "utts_tied": 36
+          },
+          "EN": {
+            "diff": 0.5,
+            "ci95_percentile": [
+              0.3292557634480456,
+              0.6893222271256252
+            ],
+            "p_bootstrap": 0.0,
+            "n_boot": 10000,
+            "utts_first_better": 4,
+            "utts_second_better": 22,
+            "utts_tied": 6,
+            "p_bootstrap_note": "0 of 10,000 resamples on the far side of zero; report as p < 0.0001 (resolution 1/10,000), not p = 0"
+          },
+          "MIX": {
+            "diff": 0.18374558303886926,
+            "ci95_percentile": [
+              0.011653808379861616,
+              0.311645406896757
+            ],
+            "p_bootstrap": 0.0384,
+            "n_boot": 10000,
+            "utts_first_better": 42,
+            "utts_second_better": 178,
+            "utts_tied": 21
+          },
+          "unflagged": {
+            "diff": 0.06192034915439171,
+            "ci95_percentile": [
+              -0.24686103791753736,
+              0.28104107152470054
+            ],
+            "p_bootstrap": 0.593,
+            "n_boot": 10000,
+            "utts_first_better": 89,
+            "utts_second_better": 341,
+            "utts_tied": 59
+          },
+          "session 3": {
+            "diff": 0.22886297376093295,
+            "ci95_percentile": [
+              0.07011275017577381,
+              0.32668809737279353
+            ],
+            "p_bootstrap": 0.0106,
+            "n_boot": 10000,
+            "utts_first_better": 54,
+            "utts_second_better": 185,
+            "utts_tied": 28
+          },
+          "session 4": {
+            "diff": -0.034056399132321044,
+            "ci95_percentile": [
+              -0.5203397484359699,
+              0.2961933998864488
+            ],
+            "p_bootstrap": 0.9358,
+            "n_boot": 10000,
+            "utts_first_better": 42,
+            "utts_second_better": 183,
+            "utts_tied": 35
+          },
+          "ALL excl. Whisper runaway": {
+            "diff": 0.3105699221692192,
+            "ci95_percentile": [
+              0.2818483124292848,
+              0.3381325337544226
+            ],
+            "p_bootstrap": 0.0,
+            "n_boot": 10000,
+            "utts_first_better": 89,
+            "utts_second_better": 368,
+            "utts_tied": 63,
+            "p_bootstrap_note": "0 of 10,000 resamples on the far side of zero; report as p < 0.0001 (resolution 1/10,000), not p = 0"
+          },
+          "CN excl. Whisper runaway": {
+            "diff": 0.30419239519012026,
+            "ci95_percentile": [
+              0.2606379654255319,
+              0.34550996663154193
+            ],
+            "p_bootstrap": 0.0,
+            "n_boot": 10000,
+            "utts_first_better": 47,
+            "utts_second_better": 168,
+            "utts_tied": 36,
+            "p_bootstrap_note": "0 of 10,000 resamples on the far side of zero; report as p < 0.0001 (resolution 1/10,000), not p = 0"
+          },
+          "EN excl. Whisper runaway": {
+            "diff": 0.5121951219512195,
+            "ci95_percentile": [
+              0.3384586466165414,
+              0.7058823529411765
+            ],
+            "p_bootstrap": 0.0,
+            "n_boot": 10000,
+            "utts_first_better": 3,
+            "utts_second_better": 22,
+            "utts_tied": 6,
+            "p_bootstrap_note": "0 of 10,000 resamples on the far side of zero; report as p < 0.0001 (resolution 1/10,000), not p = 0"
+          },
+          "MIX excl. Whisper runaway": {
+            "diff": 0.30948384389425093,
+            "ci95_percentile": [
+              0.2697186722703491,
+              0.34743114160086125
+            ],
+            "p_bootstrap": 0.0,
+            "n_boot": 10000,
+            "utts_first_better": 39,
+            "utts_second_better": 178,
+            "utts_tied": 21,
+            "p_bootstrap_note": "0 of 10,000 resamples on the far side of zero; report as p < 0.0001 (resolution 1/10,000), not p = 0"
+          }
+        }
+      }
+    },
+    "cluster_bootstrap": {
+      "min_reliable_groups": 10,
+      "schemes": {
+        "session": {
+          "ALL": {
+            "n_groups": 2,
+            "reliable": false,
+            "pairs": {
+              "B:A-noise": {
+                "diff": -0.0037313432835820895,
+                "ci95_percentile": [
+                  -0.014285714285714285,
+                  0.004121475054229935
+                ],
+                "p_bootstrap": 0.5048
+              },
+              "A-noise:A": {
+                "diff": 0.0002487562189054726,
+                "ci95_percentile": [
+                  -0.0010845986984815619,
+                  0.0020408163265306124
+                ],
+                "p_bootstrap": 0.5048
+              },
+              "B:A": {
+                "diff": -0.003482587064676617,
+                "ci95_percentile": [
+                  -0.012244897959183673,
+                  0.003036876355748373
+                ],
+                "p_bootstrap": 0.5048
+              },
+              "A:Whisper": {
+                "diff": 0.0781094527363184,
+                "ci95_percentile": [
+                  -0.034056399132321044,
+                  0.22886297376093295
+                ],
+                "p_bootstrap": 0.5048
+              }
+            }
+          },
+          "<CN>": {
+            "n_groups": 2,
+            "reliable": false,
+            "pairs": {
+              "B:A-noise": {
+                "diff": -0.00676328502415459,
+                "ci95_percentile": [
+                  -0.024554941682013505,
+                  0.012872628726287264
+                ],
+                "p_bootstrap": 0.5048
+              },
+              "A-noise:A": {
+                "diff": -0.004830917874396135,
+                "ci95_percentile": [
+                  -0.005420054200542005,
+                  -0.004297114794352364
+                ],
+                "p_bootstrap": 0.0
+              },
+              "B:A": {
+                "diff": -0.011594202898550725,
+                "ci95_percentile": [
+                  -0.028852056476365868,
+                  0.007452574525745257
+                ],
+                "p_bootstrap": 0.5048
+              },
+              "A:Whisper": {
+                "diff": -0.10241545893719807,
+                "ci95_percentile": [
+                  -0.5128726287262872,
+                  0.2694904849600982
+                ],
+                "p_bootstrap": 0.501
+              }
+            }
+          },
+          "<EN>": {
+            "n_groups": 2,
+            "reliable": false,
+            "pairs": {
+              "B:A-noise": {
+                "diff": 0.0,
+                "ci95_percentile": [
+                  -0.047619047619047616,
+                  0.009708737864077669
+                ],
+                "p_bootstrap": 1.0
+              },
+              "A-noise:A": {
+                "diff": -0.04032258064516129,
+                "ci95_percentile": [
+                  -0.23809523809523808,
+                  0.0
+                ],
+                "p_bootstrap": 0.501
+              },
+              "B:A": {
+                "diff": -0.04032258064516129,
+                "ci95_percentile": [
+                  -0.2857142857142857,
+                  0.009708737864077669
+                ],
+                "p_bootstrap": 0.501
+              },
+              "A:Whisper": {
+                "diff": 0.5,
+                "ci95_percentile": [
+                  0.4563106796116505,
+                  0.7142857142857143
+                ],
+                "p_bootstrap": 0.0
+              }
+            }
+          },
+          "<MIX>": {
+            "n_groups": 2,
+            "reliable": false,
+            "pairs": {
+              "B:A-noise": {
+                "diff": -0.0018707129494907504,
+                "ci95_percentile": [
+                  -0.005889281507656066,
+                  0.00032123353678124
+                ],
+                "p_bootstrap": 0.5048
+              },
+              "A-noise:A": {
+                "diff": 0.004572853876532945,
+                "ci95_percentile": [
+                  0.00256986829424992,
+                  0.008244994110718492
+                ],
+                "p_bootstrap": 0.0
+              },
+              "B:A": {
+                "diff": 0.0027021409270421948,
+                "ci95_percentile": [
+                  0.002355712603062426,
+                  0.0028911018310311598
+                ],
+                "p_bootstrap": 0.0
+              },
+              "A:Whisper": {
+                "diff": 0.18374558303886926,
+                "ci95_percentile": [
+                  0.17608951707891637,
+                  0.18792161901702537
+                ],
+                "p_bootstrap": 0.0
+              }
+            }
+          }
+        },
+        "blocks of 25": {
+          "ALL": {
+            "n_groups": 22,
+            "reliable": true,
+            "pairs": {
+              "B:A-noise": {
+                "diff": -0.0037313432835820895,
+                "ci95_percentile": [
+                  -0.012261301760162087,
+                  0.004709844220368699
+                ],
+                "p_bootstrap": 0.3922
+              },
+              "A-noise:A": {
+                "diff": 0.0002487562189054726,
+                "ci95_percentile": [
+                  -0.008425086403129053,
+                  0.008581496318441458
+                ],
+                "p_bootstrap": 0.948
+              },
+              "B:A": {
+                "diff": -0.003482587064676617,
+                "ci95_percentile": [
+                  -0.014350562573980515,
+                  0.0075418187331476655
+                ],
+                "p_bootstrap": 0.536
+              },
+              "A:Whisper": {
+                "diff": 0.0781094527363184,
+                "ci95_percentile": [
+                  -0.2064206487988239,
+                  0.28685041520829035
+                ],
+                "p_bootstrap": 0.5112
+              }
+            }
+          },
+          "<CN>": {
+            "n_groups": 22,
+            "reliable": true,
+            "pairs": {
+              "B:A-noise": {
+                "diff": -0.00676328502415459,
+                "ci95_percentile": [
+                  -0.023835319609967497,
+                  0.008837980872555341
+                ],
+                "p_bootstrap": 0.4548
+              },
+              "A-noise:A": {
+                "diff": -0.004830917874396135,
+                "ci95_percentile": [
+                  -0.01893267960775182,
+                  0.008875033654702588
+                ],
+                "p_bootstrap": 0.5332
+              },
+              "B:A": {
+                "diff": -0.011594202898550725,
+                "ci95_percentile": [
+                  -0.034987934991232775,
+                  0.009335245793992149
+                ],
+                "p_bootstrap": 0.3298
+              },
+              "A:Whisper": {
+                "diff": -0.10241545893719807,
+                "ci95_percentile": [
+                  -0.7497538097475831,
+                  0.32448349407492943
+                ],
+                "p_bootstrap": 0.8414
+              }
+            }
+          },
+          "<EN>": {
+            "n_groups": 14,
+            "reliable": true,
+            "pairs": {
+              "B:A-noise": {
+                "diff": 0.0,
+                "ci95_percentile": [
+                  -0.05970149253731343,
+                  0.06756756756756757
+                ],
+                "p_bootstrap": 1.0
+              },
+              "A-noise:A": {
+                "diff": -0.04032258064516129,
+                "ci95_percentile": [
+                  -0.2058940242763771,
+                  0.05217391304347826
+                ],
+                "p_bootstrap": 0.4862
+              },
+              "B:A": {
+                "diff": -0.04032258064516129,
+                "ci95_percentile": [
+                  -0.2112676056338028,
+                  0.08139750215331608
+                ],
+                "p_bootstrap": 0.5664
+              },
+              "A:Whisper": {
+                "diff": 0.5,
+                "ci95_percentile": [
+                  0.375,
+                  0.7205882352941176
+                ],
+                "p_bootstrap": 0.0
+              }
+            }
+          },
+          "<MIX>": {
+            "n_groups": 22,
+            "reliable": true,
+            "pairs": {
+              "B:A-noise": {
+                "diff": -0.0018707129494907504,
+                "ci95_percentile": [
+                  -0.011094421995312376,
+                  0.008353292076001053
+                ],
+                "p_bootstrap": 0.7022
+              },
+              "A-noise:A": {
+                "diff": 0.004572853876532945,
+                "ci95_percentile": [
+                  -0.003950101478154772,
+                  0.013207565228697737
+                ],
+                "p_bootstrap": 0.2948
+              },
+              "B:A": {
+                "diff": 0.0027021409270421948,
+                "ci95_percentile": [
+                  -0.007304774029938229,
+                  0.013802664222765309
+                ],
+                "p_bootstrap": 0.647
+              },
+              "A:Whisper": {
+                "diff": 0.18374558303886926,
+                "ci95_percentile": [
+                  0.011213208055755753,
+                  0.30890130467856464
+                ],
+                "p_bootstrap": 0.039
+              }
+            }
+          }
+        }
+      }
+    },
+    "switch_points_MIX": {
+      "n_code_switched_utterances": 241,
+      "n_switch_boundaries": 684,
+      "per_model": {
+        "Whisper": {
+          "window_0": {
+            "near_tokens": 1153,
+            "far_tokens": 3658,
+            "with_insertions": {
+              "near_errors": 611,
+              "far_errors": 1294,
+              "near_rate": 0.5299219427580225,
+              "far_rate": 0.3537452159650082,
+              "near_over_far": 1.4980328180902986
+            },
+            "substitutions_deletions_only": {
+              "near_errors": 453,
+              "far_errors": 785,
+              "near_rate": 0.39288811795316564,
+              "far_rate": 0.2145981410606889,
+              "near_over_far": 1.8308085802199745
+            }
+          },
+          "window_1": {
+            "near_tokens": 1775,
+            "far_tokens": 3036,
+            "with_insertions": {
+              "near_errors": 1027,
+              "far_errors": 878,
+              "near_rate": 0.5785915492957746,
+              "far_rate": 0.28919631093544135,
+              "near_over_far": 2.0006878629407425
+            },
+            "substitutions_deletions_only": {
+              "near_errors": 636,
+              "far_errors": 602,
+              "near_rate": 0.3583098591549296,
+              "far_rate": 0.19828722002635046,
+              "near_over_far": 1.8070244724158906
+            }
+          },
+          "window_2": {
+            "near_tokens": 2242,
+            "far_tokens": 2569,
+            "with_insertions": {
+              "near_errors": 1415,
+              "far_errors": 490,
+              "near_rate": 0.6311329170383586,
+              "far_rate": 0.1907356948228883,
+              "near_over_far": 3.308939722186823
+            },
+            "substitutions_deletions_only": {
+              "near_errors": 768,
+              "far_errors": 470,
+              "near_rate": 0.34255129348795715,
+              "far_rate": 0.18295056442195406,
+              "near_over_far": 1.8723707935543872
+            }
+          }
+        },
+        "A": {
+          "window_0": {
+            "near_tokens": 1153,
+            "far_tokens": 3658,
+            "with_insertions": {
+              "near_errors": 735,
+              "far_errors": 2054,
+              "near_rate": 0.6374674761491761,
+              "far_rate": 0.5615090213231274,
+              "near_over_far": 1.1352755733951734
+            },
+            "substitutions_deletions_only": {
+              "near_errors": 655,
+              "far_errors": 1598,
+              "near_rate": 0.5680832610581092,
+              "far_rate": 0.43685073810825586,
+              "near_over_far": 1.3004058629227557
+            }
+          },
+          "window_1": {
+            "near_tokens": 1775,
+            "far_tokens": 3036,
+            "with_insertions": {
+              "near_errors": 1121,
+              "far_errors": 1668,
+              "near_rate": 0.6315492957746479,
+              "far_rate": 0.549407114624506,
+              "near_over_far": 1.1495105887121289
+            },
+            "substitutions_deletions_only": {
+              "near_errors": 932,
+              "far_errors": 1321,
+              "near_rate": 0.5250704225352113,
+              "far_rate": 0.43511198945981555,
+              "near_over_far": 1.2067477689757014
+            }
+          },
+          "window_2": {
+            "near_tokens": 2242,
+            "far_tokens": 2569,
+            "with_insertions": {
+              "near_errors": 1394,
+              "far_errors": 1395,
+              "near_rate": 0.6217662801070473,
+              "far_rate": 0.5430128454651615,
+              "near_over_far": 1.1450305187060965
+            },
+            "substitutions_deletions_only": {
+              "near_errors": 1156,
+              "far_errors": 1097,
+              "near_rate": 0.5156110615521855,
+              "far_rate": 0.42701440249124173,
+              "near_over_far": 1.2074793228145528
+            }
+          }
+        },
+        "A-noise": {
+          "window_0": {
+            "near_tokens": 1153,
+            "far_tokens": 3658,
+            "with_insertions": {
+              "near_errors": 744,
+              "far_errors": 2067,
+              "near_rate": 0.645273200346921,
+              "far_rate": 0.5650628758884636,
+              "near_over_far": 1.1419493792303035
+            },
+            "substitutions_deletions_only": {
+              "near_errors": 662,
+              "far_errors": 1615,
+              "near_rate": 0.5741543798785776,
+              "far_rate": 0.4414980863860033,
+              "near_over_far": 1.3004685582636761
+            }
+          },
+          "window_1": {
+            "near_tokens": 1775,
+            "far_tokens": 3036,
+            "with_insertions": {
+              "near_errors": 1135,
+              "far_errors": 1676,
+              "near_rate": 0.6394366197183099,
+              "far_rate": 0.5520421607378129,
+              "near_over_far": 1.1583112037379408
+            },
+            "substitutions_deletions_only": {
+              "near_errors": 947,
+              "far_errors": 1330,
+              "near_rate": 0.5335211267605634,
+              "far_rate": 0.4380764163372859,
+              "near_over_far": 1.2178722863496771
+            }
+          },
+          "window_2": {
+            "near_tokens": 2242,
+            "far_tokens": 2569,
+            "with_insertions": {
+              "near_errors": 1403,
+              "far_errors": 1408,
+              "near_rate": 0.6257805530776093,
+              "far_rate": 0.5480731802257688,
+              "near_over_far": 1.1417828415173141
+            },
+            "substitutions_deletions_only": {
+              "near_errors": 1166,
+              "far_errors": 1111,
+              "near_rate": 0.52007136485281,
+              "far_rate": 0.4324639937718957,
+              "near_over_far": 1.2025772604022222
+            }
+          }
+        },
+        "B": {
+          "window_0": {
+            "near_tokens": 1153,
+            "far_tokens": 3658,
+            "with_insertions": {
+              "near_errors": 754,
+              "far_errors": 2048,
+              "near_rate": 0.6539462272333044,
+              "far_rate": 0.5598687807545106,
+              "near_over_far": 1.1680348140719863
+            },
+            "substitutions_deletions_only": {
+              "near_errors": 678,
+              "far_errors": 1641,
+              "near_rate": 0.588031222896791,
+              "far_rate": 0.4486057955166758,
+              "near_over_far": 1.3107972049704213
+            }
+          },
+          "window_1": {
+            "near_tokens": 1775,
+            "far_tokens": 3036,
+            "with_insertions": {
+              "near_errors": 1117,
+              "far_errors": 1685,
+              "near_rate": 0.6292957746478873,
+              "far_rate": 0.5550065876152833,
+              "near_over_far": 1.133852802273582
+            },
+            "substitutions_deletions_only": {
+              "near_errors": 961,
+              "far_errors": 1358,
+              "near_rate": 0.5414084507042254,
+              "far_rate": 0.44729907773386035,
+              "near_over_far": 1.2103947395714494
+            }
+          },
+          "window_2": {
+            "near_tokens": 2242,
+            "far_tokens": 2569,
+            "with_insertions": {
+              "near_errors": 1384,
+              "far_errors": 1418,
+              "near_rate": 0.6173059768064229,
+              "far_rate": 0.5519657454262359,
+              "near_over_far": 1.1183773303354727
+            },
+            "substitutions_deletions_only": {
+              "near_errors": 1176,
+              "far_errors": 1143,
+              "near_rate": 0.5245316681534344,
+              "far_rate": 0.4449202024133904,
+              "near_over_far": 1.1789342567683054
+            }
+          }
+        }
+      }
+    },
+    "error_structure_all_527": {
+      "Whisper": {
+        "substitution_rate": 0.11057213930348259,
+        "deletion_rate": 0.13171641791044778,
+        "insertion_rate": 0.24813432835820895
+      },
+      "A": {
+        "substitution_rate": 0.3856965174129353,
+        "deletion_rate": 0.07549751243781094,
+        "insertion_rate": 0.10733830845771145
+      },
+      "A-noise": {
+        "substitution_rate": 0.3807213930348259,
+        "deletion_rate": 0.08246268656716418,
+        "insertion_rate": 0.10559701492537313
+      },
+      "B": {
+        "substitution_rate": 0.38022388059701495,
+        "deletion_rate": 0.0904228855721393,
+        "insertion_rate": 0.09440298507462687
+      }
+    },
+    "token_language_sd_rates": {
+      "Whisper": {
+        "CN_tokens": 7244,
+        "CN_errors": 1543,
+        "EN_tokens": 793,
+        "EN_errors": 403,
+        "OTHER_tokens": 3,
+        "OTHER_errors": 2,
+        "insertions": 1995,
+        "CN_sd_rate": 0.21300386526780785,
+        "EN_sd_rate": 0.5081967213114754
+      },
+      "A": {
+        "CN_tokens": 7244,
+        "CN_errors": 3173,
+        "EN_tokens": 793,
+        "EN_errors": 532,
+        "OTHER_tokens": 3,
+        "OTHER_errors": 3,
+        "insertions": 863,
+        "CN_sd_rate": 0.438017669795693,
+        "EN_sd_rate": 0.6708701134930644
+      },
+      "A-noise": {
+        "CN_tokens": 7244,
+        "CN_errors": 3179,
+        "EN_tokens": 793,
+        "EN_errors": 542,
+        "OTHER_tokens": 3,
+        "OTHER_errors": 3,
+        "insertions": 849,
+        "CN_sd_rate": 0.4388459414688018,
+        "EN_sd_rate": 0.6834804539722572
+      },
+      "B": {
+        "CN_tokens": 7244,
+        "CN_errors": 3231,
+        "EN_tokens": 793,
+        "EN_errors": 550,
+        "OTHER_tokens": 3,
+        "OTHER_errors": 3,
+        "insertions": 759,
+        "CN_sd_rate": 0.44602429596907783,
+        "EN_sd_rate": 0.6935687263556116
+      }
+    }
+  },
+  "unavailable": {
+    "whisper_public_dev_and_test": "Whisper was not evaluated on the CS-Dialogue dev/test splits in this analysis; no verified public-set Whisper MER exists in the repository (shown as '-' in the paper)",
+    "whisper_nodigits_variant": "a 'nodigits' Whisper variant exists in the pipeline, but it is not part of this analysis output; any value for it is not verified here and is not used in the paper",
+    "whisper_decoding_details": "num_beams, dtype, batch size, transformers/torch versions and model revision used to produce hyps.csv are not recorded in the analysis output (script defaults are num_beams=1, but the actual invocation is not recorded)",
+    "analysis_commit_inside_output": "summary.json does not record a git commit; see provenance.analysis_code_version for how it was inferred",
+    "per_utterance_values": "deliberately omitted (privacy)"
+  },
+  "paper_cross_check": {
+    "description": "numbers quoted in report/ (PR #29) and README, re-derived from this file; true = matches after rounding to 2 decimals",
+    "Whisper ESP32 49.04": true,
+    "Whisper CN/EN/MIX 64.51/28.23/39.60": true,
+    "Whisper unflagged 49.85": true,
+    "excl: Whisper 25.71, A 56.77, A-noise 56.74, B 56.40": true,
+    "Whisper CN excl 23.63": true,
+    "A-Whisper full +7.81 [-20.03, 27.95]": true,
+    "A-Whisper excl +31.06 [28.18, 33.81]": true,
+    "Whisper insertion rate 24.81%": true,
+    "fine-tuned insertion rates 9.44-10.73%": true,
+    "7 runaway, 1,838 insertions, 22 empty": true,
+    "Whisper switch w=1: 57.86 vs 28.92; s+d 35.83 vs 19.83": true,
+    "EN A-noise vs A -4.03, p=0.48": true,
+    "CN B vs A-noise -0.68, p=0.41": true,
+    "CN B vs A -1.16, p=0.17": true
+  }
+}

@@ -1,0 +1,51 @@
+% !TeX root = ../report.tex
+
+\subsection{Code-Switching Speech Recognition}
+
+Mandarin--English code-switching presents
+challenges for ASR because linguistic and
+acoustic characteristics can vary within
+a single utterance.
+
+Zhou et al.~\cite{zhou2025csdialogue}
+introduced CS-Dialogue, a 104-hour corpus
+of spontaneous Mandarin--English conversations
+from 200 speakers, providing a benchmark
+for conversational code-switching ASR.
+
+\subsection{Self-Supervised Speech Representation}
+
+Baevski et al.~\cite{baevski2020wav2vec}
+introduced wav2vec 2.0, which learns speech
+representations from unlabeled audio before
+supervised fine-tuning.
+
+Babu et al.~\cite{babu2022xlsr} extended
+this framework through XLS-R, a multilingual
+model family pretrained on approximately
+half a million hours of speech covering
+128 languages.
+
+Our system adopts XLS-R-300M with
+Connectionist Temporal Classification
+(CTC)~\cite{graves2006ctc}, which enables
+sequence-level training without requiring
+explicit frame-level transcript alignments.
+
+\subsection{Data Augmentation and Domain Adaptation}
+
+Zeng et al.~\cite{zeng2019codeswitch}
+investigated data augmentation, subword
+representations, and multilingual modeling
+strategies for Mandarin--English ASR.
+
+Building on this line of research, our
+study examines whether acoustic augmentation
+and limited in-domain training data improve
+the robustness of a pretrained multilingual
+speech recognition model.
+
+Unlike evaluations restricted to a public
+benchmark, we additionally evaluate recognition
+performance on held-out ESP32
+recording sessions.

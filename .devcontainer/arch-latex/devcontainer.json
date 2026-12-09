@@ -1,0 +1,44 @@
+{
+    "name": "Arch of Babel | LaTeX Research",
+    "build": {
+        "dockerfile": "Dockerfile"
+    },
+    "remoteUser": "codespace",
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "James-Yu.latex-workshop",
+                "GitHub.copilot",
+                "GitHub.copilot-chat",
+                "GitHub.vscode-pull-request-github",
+                "streetsidesoftware.code-spell-checker",
+                "ms-vscode.powershell",
+                "ms-azuretools.vscode-containers",
+                "eamodio.gitlens",
+                "PKief.material-icon-theme"
+            ],
+            "settings": {
+                "latex-workshop.view.pdf.viewer": "tab",
+                "latex-workshop.latex.autoBuild.run": "onSave",
+
+                "terminal.integrated.profiles.linux": {
+                    "PowerShell - CodeSwitch-ASR": {
+                        "path": "/usr/local/bin/pwsh",
+                        "icon": "terminal-powershell",
+                        "overrideName": true
+                    }
+                },
+                "terminal.integrated.defaultProfile.linux": "PowerShell - CodeSwitch-ASR",
+                "terminal.integrated.tabs.description": "",
+
+                "powershell.powerShellAdditionalExePaths": {
+                    "PowerShell 7 (Arch Linux)": "/usr/local/bin/pwsh"
+                },
+                "powershell.powerShellDefaultVersion": "PowerShell 7 (Arch Linux)",
+
+                "workbench.iconTheme": "material-icon-theme"
+            }
+        }
+    },
+    "postCreateCommand": "cat /etc/os-release && pwsh --version && latexmk --version && kpsewhich IEEEtran.cls && kpsewhich IEEEtran.bst"
+}

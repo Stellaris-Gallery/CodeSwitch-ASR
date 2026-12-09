@@ -1,0 +1,172 @@
+% !TeX root = ../report.tex
+
+\subsection{Datasets and Preprocessing}
+
+We use CS-Dialogue, a corpus of spontaneous
+Mandarin--English code-switched conversations.
+The official training, development, and test splits
+contain 26,239, 6,186, and 6,257 utterances,
+respectively.
+
+After excluding 671 training utterances containing
+transcription markers, 25,568 utterances are retained
+for fine-tuning. Audio is processed at a sampling
+rate of 16 kHz. A CTC vocabulary of 2,951 tokens is
+constructed exclusively from the retained public
+training transcripts.
+
+We additionally collect four conversations using
+an ESP32 recording device. Sessions 1--2 are
+reserved for in-domain training, while sessions
+3--4 form a session-disjoint held-out evaluation set
+containing 527 utterances (254 Mandarin-only,
+32 English-only, 241 code-switched), our primary
+evaluation set. Its reference transcripts were
+created by manually correcting Whisper large-v2
+drafts. An unflagged subset of 489 utterances
+excludes samples containing names or
+overlapping speech.
+
+\subsection{Model Architecture}
+
+Our system employs the pretrained XLS-R-300M
+speech encoder with a newly initialized linear
+Connectionist Temporal Classification (CTC)
+output head.
+
+The convolutional feature encoder remains frozen
+during fine-tuning, while the contextual encoder
+and CTC classification head are optimized.
+Transcriptions are generated using greedy
+CTC decoding (Fig.~\ref{fig:model-architecture}).
+
+\subsection{Experimental Conditions}
+
+\begin{figure}[t]
+    \centering
+    \input{figures/model-architecture}
+    \caption{Overview of the XLS-R-300M CTC-based
+    speech recognition architecture. The convolutional
+    feature encoder is frozen, while the contextual
+    encoder and CTC head are fine-tuned.}
+    \label{fig:model-architecture}
+\end{figure}
+
+We compare three fine-tuning conditions using
+the same pretrained model and optimization
+configuration:
+
+\begin{itemize}
+    \item \textbf{A (Clean):}
+    Public CS-Dialogue training data without
+    additional room-tone or reverberation augmentation.
+
+    \item \textbf{A-noise:}
+    Public training data with additive room noise
+    and simulated reverberation.
+
+    \item \textbf{B (In-domain):}
+    Augmented public training data combined
+    with private ESP32 training recordings.
+\end{itemize}
+
+For noise augmentation, recorded room tone is
+added with probability 0.8 at a randomly selected
+signal-to-noise ratio between 5 and 20 dB.
+Simulated reverberation is applied with probability
+0.5 using a pool of 64 room impulse responses.
+
+Sessions 1--2 contain 348 utterances; 40 contain
+characters outside the public-training vocabulary
+and are excluded, so Condition B adds 308 private
+utterances (31.45 min), 1.19\% of its 25,876
+training utterances.
+Private training recordings are neither augmented
+nor oversampled. Development and test audio
+remain unmodified.
+
+As an off-the-shelf reference, Whisper
+large-v2~\cite{radford2023whisper} is evaluated
+zero-shot on the ESP32 test set with automatic language detection. Exact decoding settings were not recorded.
+It is not fine-tuned and is not one of the
+three experimental conditions.
+
+\subsection{Training Configuration}
+
+All three conditions are configured for five
+epochs using AdamW, with learning rates of
+$5 \times 10^{-5}$ for the trainable encoder
+and $10^{-3}$ for the CTC head.
+
+Training uses BF16 mixed precision, a microbatch
+size of four, and two gradient accumulation
+steps, yielding an effective batch size of eight.
+We employ a linear learning rate schedule,
+10\% warmup, gradient clipping at 1.0,
+and a fixed random seed of zero.
+
+Checkpoints are selected using the official
+development set rather than either test set.
+Experiments ran on a workstation with two
+NVIDIA RTX 6000 Ada GPUs (48 GB each);
+configurations and logs are tracked with
+Weights \& Biases (W\&B), and the
+implementation is available at
+\url{https://github.com/Stellaris-Gallery/CodeSwitch-ASR}.
+
+\subsection{Evaluation Metric}
+
+Recognition performance is measured using
+Mixed Error Rate (MER), treating Mandarin
+characters and English words as evaluation units:
+
+\begin{equation}
+    \mathrm{MER} = \frac{S+D+I}{N},
+    \label{eq:mer}
+\end{equation}
+
+where $S$, $D$, and $I$ denote substitutions,
+deletions, and insertions, respectively, and
+$N$ is the number of reference tokens.
+
+We evaluate the selected checkpoints on both
+the official CS-Dialogue test set and the
+held-out ESP32 recordings.
+
+For code-switched utterances, we additionally
+compare token-level error rates near and away
+from Mandarin--English transition boundaries
+using a one-token window. Insertions are
+assigned to their corresponding alignment gaps.
+We also repeat the analysis using only
+substitutions and deletions.
+
+\subsection{Statistical Analysis}
+
+We compare corpus-level MER using 10,000
+paired bootstrap resamples with a random
+seed of zero and identical normalized
+reference transcripts across conditions.
+
+To examine within-session dependence,
+we additionally perform paired cluster
+bootstrap resampling by recording session
+and by contiguous blocks of up to 25
+utterances.
+
+Whisper is compared with Condition A using
+paired utterance-level bootstrap resampling.
+Subgroup $p$-values are two-sided bootstrap
+tail probabilities without multiple-comparison
+correction. Because Whisper occasionally
+enters repetition loops, a secondary sensitivity
+analysis excludes the seven utterances in which
+its insertions exceed the reference length;
+the full 527-utterance set remains the primary
+comparison.
+
+We report 95\% percentile confidence
+intervals. Because only two held-out
+conversation sessions are available,
+these intervals are interpreted as
+exploratory rather than definitive.
