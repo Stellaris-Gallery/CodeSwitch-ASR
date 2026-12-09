@@ -23,11 +23,15 @@ What it does, for every clip in --clips:
      is stored so the page can show where the numbers come from.
 
 !! Privacy: only use NEW recordings made for the demo (scripted sentences that may be shown
-!! publicly). Never the participants' train/test audio under recordings/ours/ -- the script
-!! refuses paths there.
+!! publicly). Audio must lie inside ONE approved demo folder (--demo-audio-dir, default
+!! recordings/demo/); paths are resolved (symlinks, "..", absolute) and compared
+!! case-insensitively, and anything under recordings/ours/ is refused
+!! (codeswitch_asr.demo_audio). The SHA-256 of every audio file is stored, so the page
+!! builder can prove it embeds exactly the audio the models were run on.
 
 --clips is a CSV with columns: id, audio_path, text
-  - audio_path: WAV file, relative to the CSV's folder (or absolute). Any sample rate; mono
+  - audio_path: WAV file inside the demo folder, relative to the CSV's folder (or absolute).
+    Any sample rate; mono
     or stereo (converted to 16 kHz mono like our Whisper evaluation does).
   - text: what the speaker actually said (the script). This is the reference.
 
@@ -51,6 +55,14 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 
+from codeswitch_asr.demo_audio import (  # noqa: E402
+    DEFAULT_DEMO_DIR,
+    DemoAudioError,
+    approved_demo_dir,
+    relative_to_folder,
+    resolve_demo_audio,
+    sha256_file,
+)
 from codeswitch_asr.normalize import tokenize  # noqa: E402
 
 SAMPLE_RATE = 16_000
@@ -222,7 +234,12 @@ def scored_output(text: str, ref_tokens: list[str], times: list[float], timing: 
     }
 
 
-def read_clips(path: Path) -> list[dict]:
+def read_clips(path: Path, demo_dir: Path = DEFAULT_DEMO_DIR) -> list[dict]:
+    """Read the clip CSV; every audio file must pass the demo-folder privacy check."""
+    try:
+        folder = approved_demo_dir(demo_dir)
+    except DemoAudioError as exc:
+        raise SystemExit(str(exc)) from None
     with path.open(encoding="utf-8-sig", newline="") as source:
         rows = list(csv.DictReader(source))
     if not rows:
@@ -232,18 +249,27 @@ def read_clips(path: Path) -> list[dict]:
         missing = {"id", "audio_path", "text"} - set(row)
         if missing:
             raise SystemExit(f"{path}: missing column(s) {sorted(missing)}")
-        audio = Path(row["audio_path"])
+        audio = Path(row["audio_path"]).expanduser()
         if not audio.is_absolute():
-            audio = (path.parent / audio).resolve()
-        if "recordings/ours" in audio.as_posix():
-            raise SystemExit(f"refusing {audio}: participant recordings are private; "
-                             "record new demo sentences instead")
-        if not audio.is_file():
-            raise SystemExit(f"audio not found: {audio}")
+            audio = path.parent / audio
+        try:
+            real = resolve_demo_audio(audio, folder)
+        except DemoAudioError as exc:
+            raise SystemExit(f"clip {row['id']}: {exc}") from None
         if not tokenize(row["text"]):
             raise SystemExit(f"clip {row['id']}: reference text is empty after normalization")
-        clips.append({"id": row["id"], "audio_path": audio, "text": row["text"].strip()})
+        clips.append({"id": row["id"], "audio_path": real,
+                      "audio_relpath": relative_to_folder(real, folder),
+                      "text": row["text"].strip()})
     return clips
+
+
+def whisper_label(model_name: str) -> str:
+    """'openai/whisper-large-v2' -> 'Whisper large-v2 (zero-shot)'."""
+    short = model_name.rstrip("/").split("/")[-1]
+    if short.lower().startswith("whisper-"):
+        short = "Whisper " + short[len("whisper-"):]
+    return f"{short} (zero-shot)"
 
 
 def git_commit() -> str:
@@ -306,6 +332,7 @@ class CTCRunner:
 
         frames = {
             "hop": self.hop,
+            "vocab_size": len(self.symbols),
             "blank_p": [round(float(p), 3) for p in blank_p],
             "argmax_blank": [int(a == self.blank_id) for a in argmax],
             "argmax": [self.symbols[a] for a in argmax],
@@ -359,6 +386,9 @@ class WhisperRunner:
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--clips", type=Path, required=True, help="CSV: id,audio_path,text")
+    p.add_argument("--demo-audio-dir", type=Path, default=DEFAULT_DEMO_DIR,
+                   help="the ONE approved folder that demo audio may come from "
+                        "(default: recordings/demo)")
     p.add_argument("--ctc-checkpoint", type=Path, required=True,
                    help="saved checkpoint folder, e.g. checkpoints/ft_cs_dialogue_noise_ours/best")
     p.add_argument("--ctc-label", default="B (fine-tuned)")
@@ -375,7 +405,7 @@ def main() -> None:
     import transformers
 
     device = pick_device(args.device)
-    clips = read_clips(args.clips)
+    clips = read_clips(args.clips, args.demo_audio_dir)
     ckpt = args.ctc_checkpoint.resolve()
     # Written by finetune.py next to the "best" folder: which epoch was best, and the
     # full public-dev MER of that checkpoint (final_full_dev_metrics.json).
@@ -396,6 +426,7 @@ def main() -> None:
 
     out_clips = []
     for clip in clips:
+        digest = sha256_file(clip["audio_path"])       # bytes the models are about to read
         audio = load_audio(clip["audio_path"])          # 16 kHz mono float32
         duration = len(audio) / SAMPLE_RATE
         ref_tokens = tokenize(clip["text"])
@@ -406,7 +437,7 @@ def main() -> None:
             times, matched = time_tokens(w["text"], w["units"], duration)
             entry = scored_output(w["text"], ref_tokens, times,
                                   "word_timestamps" if matched else "even")
-            entry.update(key="whisper", label="Whisper large-v2 (zero-shot)", kind="seq2seq")
+            entry.update(key="whisper", label=whisper_label(args.whisper), kind="seq2seq")
             if w["note"]:
                 entry["note"] = w["note"]
             models.append(entry)
@@ -417,9 +448,14 @@ def main() -> None:
         entry.update(key="ctc", label=args.ctc_label, kind="ctc", frames=c["frames"])
         models.append(entry)
 
+        if sha256_file(clip["audio_path"]) != digest:
+            raise SystemExit(f"clip {clip['id']}: audio file changed while it was being processed")
         out_clips.append({
             "id": clip["id"],
-            "audio_path": str(clip["audio_path"]),
+            # where the audio is, relative to the approved demo folder (no absolute paths),
+            # and the digest of its exact bytes; build_demo_html.py verifies both
+            "audio_relpath": clip["audio_relpath"],
+            "audio_sha256": digest,
             "duration": round(duration, 3),
             "peaks": waveform_peaks(audio),
             "reference": {"text": clip["text"],

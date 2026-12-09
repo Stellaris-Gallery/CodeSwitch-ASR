@@ -5,8 +5,13 @@ double-click the file: no GPU, no Python, no internet.
 
   uv run python scripts/build_demo_html.py --data outputs/demo/demo_data.json --out outputs/demo/CodeSwitch-ASR-Demo.html
 
-If the WAVs moved since the export (e.g. built on another computer), pass --audio-dir: each
-clip's audio is then looked up by file name in that folder.
+Audio is only taken from the approved demo folder (--audio-dir, default recordings/demo/),
+at the clip's path relative to that folder as recorded by the export. The same privacy check
+as the export applies (resolved paths, symlinks, case-insensitive; recordings/ours/ is always
+refused), and the SHA-256 of the exact bytes being embedded must equal the digest recorded at
+export time. Anything missing or different stops the build (fail closed), so the page can
+never play audio other than the audio its transcripts and CTC frames came from.
+If the folder moved (e.g. building on another computer), pass its new location as --audio-dir.
 
 On the page:  Space = play / pause,  R = restart,  E = show / hide the answer + errors,
               S = 1x / 0.5x speed,  1-9 = switch clip,  click the waveform to jump.
@@ -20,23 +25,40 @@ import argparse
 import base64
 import html
 import json
+import sys
 from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+
+from codeswitch_asr.demo_audio import (  # noqa: E402
+    DEFAULT_DEMO_DIR,
+    DemoAudioError,
+    approved_demo_dir,
+    read_verified,
+    resolve_demo_audio,
+)
 
 MIME = {".wav": "audio/wav", ".mp3": "audio/mpeg", ".m4a": "audio/mp4",
         ".flac": "audio/flac", ".ogg": "audio/ogg"}
 
 
-def build(data: dict, audio_dir: Path | None, title: str) -> str:
+def build(data: dict, audio_dir: Path = DEFAULT_DEMO_DIR, title: str = "CodeSwitch-ASR demo") -> str:
+    """Return the page HTML. Raises DemoAudioError if any clip's audio is not allowed or
+    is not byte-identical to the audio recorded at export time."""
+    folder = approved_demo_dir(audio_dir)
     for clip in data["clips"]:
-        path = Path(clip["audio_path"])
-        if audio_dir is not None:
-            path = audio_dir / path.name
-        if not path.is_file():
-            raise SystemExit(f"audio not found for clip {clip['id']}: {path} (use --audio-dir)")
-        mime = MIME.get(path.suffix.lower(), "audio/wav")
-        clip["audio_src"] = f"data:{mime};base64," + base64.b64encode(path.read_bytes()).decode()
-        clip["audio_path"] = path.name          # do not ship local folder names in the page
-    payload = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
+        rel = clip.get("audio_relpath")
+        if not rel:
+            raise DemoAudioError(f"clip {clip.get('id')}: no audio_relpath in the data; "
+                                 "re-run scripts/export_demo_data.py")
+        real = resolve_demo_audio(folder / rel, folder)
+        audio = read_verified(real, clip.get("audio_sha256"))   # the exact bytes we embed
+        mime = MIME.get(real.suffix.lower(), "audio/wav")
+        clip["audio_src"] = f"data:{mime};base64," + base64.b64encode(audio).decode()
+        clip["audio_relpath"] = real.name       # do not ship local folder names in the page
+    # "<" is escaped so no text in the data can close or confuse the <script> block
+    payload = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")
     return (TEMPLATE.replace("__TITLE__", html.escape(title))
                     .replace("__DEMO_DATA__", payload))
 
@@ -45,11 +67,15 @@ def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     p.add_argument("--data", type=Path, default=Path("outputs/demo/demo_data.json"))
     p.add_argument("--out", type=Path, default=Path("outputs/demo/CodeSwitch-ASR-Demo.html"))
-    p.add_argument("--audio-dir", type=Path, default=None)
+    p.add_argument("--audio-dir", type=Path, default=DEFAULT_DEMO_DIR,
+                   help="approved demo audio folder (default: recordings/demo)")
     p.add_argument("--title", default="CodeSwitch-ASR — same clip, two models")
     args = p.parse_args()
     data = json.loads(args.data.read_text(encoding="utf-8"))
-    page = build(data, args.audio_dir, args.title)
+    try:
+        page = build(data, args.audio_dir, args.title)
+    except DemoAudioError as exc:
+        raise SystemExit(f"refusing to build the page: {exc}") from None
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(page, encoding="utf-8")
     print(f"wrote {args.out} ({args.out.stat().st_size / 1e6:.1f} MB, {len(data['clips'])} clip(s))")
@@ -277,7 +303,7 @@ function drawTop5(t) {
   const F = m.frames, i = Math.min(F.top.length - 1, Math.max(0, Math.floor(t / F.hop)));
   if (i === lastFrame) return;
   lastFrame = i;
-  let s = `<div class="hdr">Frame ${i} · ${(i * F.hop).toFixed(2)}–${((i + 1) * F.hop).toFixed(2)} s · top 5 of ${"2,951"}</div>`;
+  let s = `<div class="hdr">Frame ${i} · ${(i * F.hop).toFixed(2)}–${((i + 1) * F.hop).toFixed(2)} s · top 5 of ${F.vocab_size ? F.vocab_size.toLocaleString("en-US") : "?"} symbols</div>`;
   for (const [sym, p] of F.top[i]) {
     s += `<div class="row"><span class="sym" style="color:${symColor(sym)}">${esc(symLabel(sym))}</span>` +
          `<span class="bar"><i style="width:${(100 * p).toFixed(1)}%;background:${symColor(sym)}"></i></span>` +
