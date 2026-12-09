@@ -1,0 +1,21 @@
+{
+    "name": "Arch Linux | LaTeX Research",
+    "build": {
+        "dockerfile": "Dockerfile"
+    },
+    "remoteUser": "codespace",
+    "customizations": {
+        "vscode": {
+            "extensions": [
+                "James-Yu.latex-workshop",
+                "GitHub.copilot",
+                "streetsidesoftware.code-spell-checker"
+            ],
+            "settings": {
+                "latex-workshop.view.pdf.viewer": "browser",
+                "latex-workshop.latex.autoBuild.run": "onSave"
+            }
+        }
+    },
+    "postCreateCommand": "cat /etc/os-release && latexmk --version && kpsewhich IEEEtran.cls"
+}
