@@ -1,0 +1,85 @@
+\documentclass[conference]{IEEEtran}
+
+% ==================================================
+% Packages
+% ==================================================
+
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{cite}
+\usepackage{tikz}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+
+% ==================================================
+% Document
+% ==================================================
+
+\begin{document}
+
+\title{Evaluating Data Augmentation and In-Domain
+Adaptation for Mandarin--English Code-Switching
+Speech Recognition}
+
+\author{
+    \IEEEauthorblockN{Shaocheng Wu and Yuanrong Shen}
+    \IEEEauthorblockA{
+        Department of Computer Science\\
+        Occidental College\\
+        Los Angeles, California, USA
+    }
+}
+
+\maketitle
+
+% Abstract and Keywords
+
+\begin{abstract}
+    \input{sections/00-abstract}
+\end{abstract}
+
+\begin{IEEEkeywords}
+    Automatic Speech Recognition,
+    Code-Switching,
+    XLS-R,
+    CTC,
+    Data Augmentation,
+    Domain Adaptation
+\end{IEEEkeywords}
+
+% Main Sections
+
+\section{Introduction}
+\label{sec:introduction}
+\input{sections/01-introduction}
+
+\section{Related Work}
+\label{sec:related-work}
+\input{sections/02-related-work}
+
+\section{Methods}
+\label{sec:methods}
+\input{sections/03-methods}
+
+\section{Results}
+\label{sec:results}
+\input{sections/04-results}
+
+\section{Discussion}
+\label{sec:discussion}
+\input{sections/05-discussion}
+
+\section{Conclusion}
+\label{sec:conclusion}
+\input{sections/06-conclusion}
+
+% References
+
+\bibliographystyle{IEEEtran}
+% \bibliography{references}
+
+\end{document}
