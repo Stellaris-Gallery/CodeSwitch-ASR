@@ -26,12 +26,17 @@ Mandarin-English code-switching speech recognition.
 
 We compare acoustic augmentation and limited in-domain
 adaptation using the public CS-Dialogue corpus and
-consented ESP32 recordings.
+consented ESP32 recordings, with Whisper large-v2
+as an off-the-shelf zero-shot reference.
 
 The clean baseline achieves the lowest public test MER,
-while in-domain adaptation achieves the lowest observed
-ESP32 test MER. However, the adaptation benefit is small
-and statistically inconclusive.
+while in-domain adaptation achieves the lowest
+fine-tuned ESP32 test MER. However, the adaptation
+benefit is small and statistically inconclusive.
+Zero-shot Whisper is lower on ESP32 (49.04%; 25.71%
+without seven runaway-repetition utterances), but
+the held-out references were corrected from Whisper
+drafts, so this comparison likely favors Whisper.
 
 ## Research Questions
 
@@ -82,20 +87,32 @@ while the contextual encoder and CTC head are optimized.
 | A | Clean CS-Dialogue | Completed |
 | A-noise | CS-Dialogue + room noise + reverb | Completed |
 | B | A-noise + private ESP32 training recordings | Completed |
+| Whisper (reference) | None: Whisper large-v2 zero-shot, ESP32 test only | Completed |
 
-All conditions use five epochs, BF16 mixed precision,
+Condition B adds 308 of the 348 private training
+utterances (40 contain characters outside the
+public-training vocabulary and are excluded),
+1.19% of its 25,876 training utterances.
+
+All fine-tuned conditions use five epochs, BF16 mixed precision,
 AdamW, and development-set checkpoint selection.
 
 ## Results
 
 Mixed Error Rate (MER); lower is better.
 
-| Evaluation Set | A | A-noise | B |
-|---|---:|---:|---:|
-| Public Dev (6,186) | **21.1120%** | 22.2117% | 22.4049% |
-| Public Test (6,257) | **23.2746%** | 24.2819% | 24.6841% |
-| ESP32 Test (527) | 56.8532% | 56.8781% | **56.5050%** |
-| ESP32 Unflagged (489) | 56.0420% | 55.9056% | **55.6738%** |
+| Evaluation Set | Whisper (zero-shot) | A | A-noise | B |
+|---|---:|---:|---:|---:|
+| Public Dev (6,186) | – | **21.1120%** | 22.2117% | 22.4049% |
+| Public Test (6,257) | – | **23.2746%** | 24.2819% | 24.6841% |
+| ESP32 Test (527) | 49.04% | 56.8532% | 56.8781% | **56.5050%** |
+| ESP32 Unflagged (489) | 49.85% | 56.0420% | 55.9056% | **55.6738%** |
+| ESP32 excl. 7 Whisper runaway utterances (520)* | 25.71% | 56.77% | 56.74% | **56.40%** |
+
+Bold marks the lowest fine-tuned condition. Whisper was
+evaluated on the ESP32 test set only.
+\* Secondary sensitivity analysis; the full 527-utterance
+set is the primary comparison.
 
 ### Key Findings
 
@@ -106,8 +123,21 @@ Mixed Error Rate (MER); lower is better.
   A-noise.
 - The corresponding block-bootstrap 95% confidence
   interval was [-1.23, +0.47] percentage points.
+- No language-subgroup difference between fine-tuned
+  conditions was significant (e.g. English −4.03
+  points for A-noise and B vs. A, n=32, p=0.48;
+  Mandarin −0.68 points for B vs. A-noise, p=0.41).
 - Neither adaptation strategy improved the ESP32
   code-switched subset relative to Condition A.
+- Zero-shot Whisper: 49.04% on all 527 ESP32
+  utterances (A − Whisper = +7.81 points, 95% CI
+  [−20.03, +27.95]). Its errors concentrate in seven
+  runaway-repetition utterances (1,838 insertions);
+  excluding them, Whisper reaches 25.71% (A − Whisper
+  = +31.06 points, [+28.18, +33.81]). Because the
+  held-out references were corrected from Whisper
+  large-v2 drafts, Whisper is a reference point,
+  not a controlled baseline.
 - Recognition errors were consistently elevated near
   language-switch boundaries.
 - Condition B reduced insertion errors but increased
@@ -125,7 +155,8 @@ sessions and each condition uses one training seed.
 | `src/codeswitch_asr/data.py` | Dataset handling and CTC vocabulary |
 | `src/codeswitch_asr/augment.py` | Acoustic augmentation |
 | `src/codeswitch_asr/segment.py` | Recording alignment and segmentation |
-| `src/codeswitch_asr/transcribe.py` | Zero-shot transcription |
+| `src/codeswitch_asr/transcribe.py` | Zero-shot transcription (Whisper) |
+| `scripts/run_whisper_zeroshot.py` | Whisper zero-shot evaluation |
 | `src/codeswitch_asr/finetune.py` | Training and checkpoint evaluation |
 | `src/codeswitch_asr/evaluate.py` | Decoding and evaluation metrics |
 | `src/codeswitch_asr/analysis.py` | Statistical and switch-point analysis |

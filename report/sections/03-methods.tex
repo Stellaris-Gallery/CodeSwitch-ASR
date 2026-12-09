@@ -19,17 +19,13 @@ We additionally collect four conversations using
 an ESP32 recording device. Sessions 1--2 are
 reserved for in-domain training, while sessions
 3--4 form a session-disjoint held-out evaluation set
-containing 527 utterances.
-
-We additionally evaluate an unflagged subset
-of 489 held-out utterances, excluding samples
-marked as containing names or overlapping
-speech. The complete 527-utterance test set
-remains our primary evaluation set.
-
-The held-out test set consists of 254
-Mandarin-only, 32 English-only, and 241
-code-switched utterances.
+containing 527 utterances (254 Mandarin-only,
+32 English-only, 241 code-switched), our primary
+evaluation set. Its reference transcripts were
+created by manually correcting Whisper large-v2
+drafts. An unflagged subset of 489 utterances
+excludes samples containing names or
+overlapping speech.
 
 \subsection{Model Architecture}
 
@@ -42,10 +38,7 @@ The convolutional feature encoder remains frozen
 during fine-tuning, while the contextual encoder
 and CTC classification head are optimized.
 Transcriptions are generated using greedy
-CTC decoding.
-
-The overall architecture is illustrated in
-Fig.~\ref{fig:model-architecture}.
+CTC decoding (Fig.~\ref{fig:model-architecture}).
 
 \subsection{Experimental Conditions}
 
@@ -83,9 +76,21 @@ signal-to-noise ratio between 5 and 20 dB.
 Simulated reverberation is applied with probability
 0.5 using a pool of 64 room impulse responses.
 
+Sessions 1--2 contain 348 utterances; 40 contain
+characters outside the public-training vocabulary
+and are excluded, so Condition B adds 308 private
+utterances (31.45 min), 1.19\% of its 25,876
+training utterances.
 Private training recordings are neither augmented
 nor oversampled. Development and test audio
 remain unmodified.
+
+As an off-the-shelf reference, Whisper
+large-v2~\cite{radford2023whisper} is evaluated
+zero-shot on the ESP32 test set with greedy
+decoding and automatic language detection.
+It is not fine-tuned and is not one of the
+three experimental conditions.
 
 \subsection{Training Configuration}
 
@@ -103,15 +108,11 @@ and a fixed random seed of zero.
 
 Checkpoints are selected using the official
 development set rather than either test set.
-
-Experiments were conducted on a workstation
-equipped with two NVIDIA RTX 6000 Ada GPUs,
-each with 48 GB of GPU memory.
-
-Experiment configurations, training logs,
-and evaluation scripts are maintained using
-GitHub and Weights \& Biases (W\&B).
-The implementation is available at
+Experiments ran on a workstation with two
+NVIDIA RTX 6000 Ada GPUs (48 GB each);
+configurations and logs are tracked with
+Weights \& Biases (W\&B), and the
+implementation is available at
 \url{https://github.com/Stellaris-Gallery/CodeSwitch-ASR}.
 
 \subsection{Evaluation Metric}
@@ -153,6 +154,14 @@ we additionally perform paired cluster
 bootstrap resampling by recording session
 and by contiguous blocks of up to 25
 utterances.
+
+Whisper is compared with Condition A using the
+same paired bootstrap. Because Whisper occasionally
+enters repetition loops, a secondary sensitivity
+analysis excludes the seven utterances in which
+its insertions exceed the reference length;
+the full 527-utterance set remains the primary
+comparison.
 
 We report 95\% percentile confidence
 intervals. Because only two held-out

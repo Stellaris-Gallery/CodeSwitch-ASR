@@ -7,15 +7,20 @@ with Connectionist Temporal Classification.
 Three fine-tuning conditions are compared: clean
 CS-Dialogue training data, acoustically augmented
 public data, and augmented public data combined
-with private ESP32 recordings.
+with private ESP32 recordings, and Whisper large-v2
+serves as a zero-shot reference.
 After five training epochs, the clean baseline
 achieves the lowest public test Mixed Error Rate
 (MER) of 23.27\%, while the in-domain condition
-achieves the lowest observed MER of 56.50\%
+achieves the lowest fine-tuned MER of 56.50\%
 on 527 held-out ESP32 utterances.
-However, paired bootstrap analysis provides
-insufficient evidence of a reliable adaptation
-benefit. All conditions exhibit elevated error
+Zero-shot Whisper reaches 49.04\% on the same
+utterances and 25.71\% when seven utterances with
+runaway repetition are excluded, although
+Whisper-drafted reference transcripts may favor it.
+Paired bootstrap analysis provides insufficient
+evidence of a reliable adaptation benefit.
+All systems exhibit elevated error
 rates near language-switch boundaries.
 These findings highlight persistent domain
 mismatch and the limitations of acoustic
