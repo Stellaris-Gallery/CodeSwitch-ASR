@@ -87,8 +87,7 @@ remain unmodified.
 
 As an off-the-shelf reference, Whisper
 large-v2~\cite{radford2023whisper} is evaluated
-zero-shot on the ESP32 test set with greedy
-decoding and automatic language detection.
+zero-shot on the ESP32 test set with automatic language detection. Exact decoding settings were not recorded.
 It is not fine-tuned and is not one of the
 three experimental conditions.
 
@@ -155,8 +154,11 @@ bootstrap resampling by recording session
 and by contiguous blocks of up to 25
 utterances.
 
-Whisper is compared with Condition A using the
-same paired bootstrap. Because Whisper occasionally
+Whisper is compared with Condition A using
+paired utterance-level bootstrap resampling.
+Subgroup $p$-values are two-sided bootstrap
+tail probabilities without multiple-comparison
+correction. Because Whisper occasionally
 enters repetition loops, a secondary sensitivity
 analysis excludes the seven utterances in which
 its insertions exceed the reference length;

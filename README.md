@@ -36,7 +36,7 @@ benefit is small and statistically inconclusive.
 Zero-shot Whisper is lower on ESP32 (49.04%; 25.71%
 without seven runaway-repetition utterances), but
 the held-out references were corrected from Whisper
-drafts, so this comparison likely favors Whisper.
+drafts, so this comparison may favor Whisper.
 
 ## Research Questions
 
@@ -125,7 +125,7 @@ set is the primary comparison.
   interval was [-1.23, +0.47] percentage points.
 - No language-subgroup difference between fine-tuned
   conditions was significant (e.g. English −4.03
-  points for A-noise and B vs. A, n=32, p=0.48;
+  points for A-noise and B vs. A, n=32, p=0.48 and 0.49, respectively;
   Mandarin −0.68 points for B vs. A-noise, p=0.41).
 - Neither adaptation strategy improved the ESP32
   code-switched subset relative to Condition A.
