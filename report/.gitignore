@@ -1,0 +1,26 @@
+# LaTeX build artifacts
+# cSpell:words latexmk synctex
+*.aux
+*.log
+*.out
+*.toc
+*.lof
+*.lot
+*.bbl
+*.blg
+*.fls
+*.fdb_latexmk
+*.synctex.gz
+*.synctex.gz(busy)
+*.nav
+*.snm
+*.xdv
+*.run.xml
+*.bcf
+
+# Keep the final compiled report
+!report.pdf
+
+# Report Python environment
+.venv/
+__pycache__/

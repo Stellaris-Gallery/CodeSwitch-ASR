@@ -1,0 +1,26 @@
+% !TeX root = ../report.tex
+
+Automatic speech recognition (ASR) has benefited
+from self-supervised learning and multilingual
+pretraining~\cite{baevski2020wav2vec,babu2022xlsr}.
+However, spontaneous Mandarin--English code-switching
+remains challenging, particularly under recording
+conditions that differ from those represented in
+public speech datasets.
+
+This study investigates whether acoustic augmentation
+and limited in-domain training data improve recognition
+of speech collected using a low-cost ESP32 recording
+device. We compare three XLS-R-300M fine-tuning
+conditions using clean public data, augmented public
+data, and augmented public data combined with private
+recordings, and report Whisper large-v2 as an
+off-the-shelf zero-shot reference.
+
+Our contributions include a reproducible CTC-based
+ASR pipeline, a controlled comparison of adaptation
+strategies, a session-separated ESP32 dataset,
+and a quantitative analysis of domain mismatch,
+language-specific errors, and language-switch
+boundaries. We assess both recognition performance
+and the uncertainty of observed improvements.

@@ -1,179 +1,355 @@
 # CodeSwitch-ASR
 
-**CTC fine-tuning of a pretrained speech encoder for Mandarin-English code-switched
-conversation.** COMP 395 (Deep Learning) final project, Occidental College, Fall 2026.
+**Evaluating Data Augmentation and In-Domain Adaptation
+for Mandarin-English Code-Switching Speech Recognition**
 
-> Status: Condition A (clean CS-Dialogue training) is implemented and GPU-validated.
-> Condition A-noise (room tone + simulated reverb on training audio) is implemented and trained (W&B run `luk6jqpk`).
-> Condition B (A-noise + our ESP32 training conversations) is implemented but not yet trained; it needs a
-> workstation dry run on the real private data before GPU training.
+COMP 395 — Deep Learning Final Project  
+Occidental College · Fall 2026
 
-## Project summary
+**Status:** Conditions A, A-noise, and B have completed
+training and evaluation. The final research paper and
+statistical analysis are complete.
 
-This project fine-tunes a pretrained XLS-R speech encoder with a CTC output layer on
-the public CS-Dialogue Mandarin-English code-switching corpus. Condition A has completed
-GPU validation using the official train, development, and public test splits. Noise
-augmentation, training on private recordings, and switch-point error analysis remain
-planned work; they are not results of the validated Condition A experiment.
+## Final Paper
 
-## Research questions
+- [Final Research Paper (PDF)](report/report.pdf)
+- [LaTeX Source](report/report.tex)
+- [Training Curves](report/figures/training-curves.pdf)
+- [Experimental Evidence](report/evidence/)
+- [GPU Validation Report](docs/CTC_GPU_VALIDATION_REPORT.md)
 
-1. How much does CTC fine-tuning reduce mixed error rate (MER), compared with an
-   off-the-shelf zero-shot model?
-2. Does noise augmentation (real room tone + simulated reverb) help on ESP32 audio?
-3. Does a small amount of in-domain data (our recordings) help further?
-4. Are errors concentrated where speakers switch between Mandarin and English?
+## Project Summary
 
-## Codebase map
+This project fine-tunes XLS-R-300M with a Connectionist
+Temporal Classification (CTC) output head to investigate
+Mandarin-English code-switching speech recognition.
 
-| Path | Purpose |
-|---|---|
-| `pyproject.toml`, `uv.lock` | Reproducible environment (uv) |
-| `configs/` | One YAML file per experiment |
-| `scripts/build_cs_dialogue_ctc.py` | Build the train-only CTC vocabulary and training manifest from a local CS-Dialogue copy |
-| `scripts/prepare_data.py` | Placeholder; automated downloading/preparation is not implemented |
-| `src/codeswitch_asr/data.py` | Common dataset format, text normalization, CTC vocabulary, conversation-level splits |
-| `src/codeswitch_asr/augment.py` | A-noise training augmentation: ESP32 room tone at a random SNR + pyroomacoustics reverb (`augment:` in `configs/data.yaml`) |
-| `src/codeswitch_asr/segment.py` | Align ESP32 and phone recordings; cut into utterances |
-| `src/codeswitch_asr/transcribe.py` | Zero-shot reference model; draft transcripts for manual correction |
-| `src/codeswitch_asr/finetune.py` | CTC fine-tuning (pretrained encoder + linear CTC head) with W&B logging |
-| `src/codeswitch_asr/evaluate.py` | Greedy CTC decoding and MER |
-| `src/codeswitch_asr/analysis.py` | Switch-point analysis helpers; not part of validated Condition A results |
-| `tests/` | Sanity tests |
-| `docs/` | Project outline, recording protocol, architecture diagrams |
-| `report/` | LaTeX report source (`.tex`) and compiled PDF |
-| `logs/` | Exported training logs |
-| `transcripts/` | AI conversation transcripts (course AI policy) |
+We compare acoustic augmentation and limited in-domain
+adaptation using the public CS-Dialogue corpus and
+consented ESP32 recordings, with Whisper large-v2
+as an off-the-shelf zero-shot reference.
+
+The clean baseline achieves the lowest public test MER,
+while in-domain adaptation achieves the lowest
+fine-tuned ESP32 test MER. However, the adaptation
+benefit is small and statistically inconclusive.
+Zero-shot Whisper is lower on ESP32 (49.04%; 25.71%
+without seven runaway-repetition utterances), but
+the held-out references were corrected from Whisper
+drafts, so this comparison may favor Whisper.
+
+## Research Questions
+
+1. Does acoustic augmentation improve recognition
+   on held-out ESP32 recordings?
+2. Does limited in-domain training data provide
+   additional improvements?
+3. How does adaptation affect source-domain performance?
+4. Are recognition errors concentrated near language
+   transitions?
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    A[CS-Dialogue public train] --> T[Condition A CTC fine-tuning]
-    T --> C[Dev-selected checkpoint]
-    V[CS-Dialogue public dev] -->|checkpoint selection| C
-    C --> M[Pretrained XLS-R encoder + CTC head]
-    M --> D[Greedy CTC decoding]
-    P[CS-Dialogue public test] --> E[MER evaluation]
-    D --> E
+flowchart TD
+    P[CS-Dialogue Public Training] --> A[Condition A]
+    P --> AUG[Room Noise and Reverberation]
+    AUG --> AN[Condition A-noise]
+    AUG --> B[Condition B]
+    O[ESP32 Training Sessions 1-2] --> B
+
+    A --> FT[XLS-R-300M + CTC Fine-tuning]
+    AN --> FT
+    B --> FT
+
+    FT --> CK[Dev-selected Checkpoint per Condition]
+    DEV[Official Public Dev] --> CK
+
+    CK --> DEC[Greedy CTC Decoding]
+    DEC --> PUB[Official Public Test]
+    DEC --> ESP[ESP32 Test Sessions 3-4]
+
+    PUB --> MER[MER Evaluation]
+    ESP --> MER
+    MER --> STAT[Bootstrap and Error Analysis]
 ```
 
-## Setup & run
+Each condition starts independently from the same
+pretrained XLS-R encoder with a fresh CTC head.
 
-Requires [uv](https://docs.astral.sh/uv/). On Windows/Linux, uv installs the CUDA build of
-PyTorch (an NVIDIA driver is required); on macOS it installs the default build (MPS).
-Prepare the CS-Dialogue files locally and set `CS_DIALOGUE_ROOT` to their root directory.
-The validated training pipeline expects its processed manifest and train-only vocabulary
-under that directory; `scripts/prepare_data.py` is currently a placeholder.
+The convolutional feature encoder remains frozen,
+while the contextual encoder and CTC head are optimized.
+
+## Experimental Conditions
+
+| Condition | Training Data | Status |
+|---|---|---|
+| A | Clean CS-Dialogue | Completed |
+| A-noise | CS-Dialogue + room noise + reverb | Completed |
+| B | A-noise + private ESP32 training recordings | Completed |
+| Whisper (reference) | None: Whisper large-v2 zero-shot, ESP32 test only | Completed |
+
+Condition B adds 308 of the 348 private training
+utterances (40 contain characters outside the
+public-training vocabulary and are excluded),
+1.19% of its 25,876 training utterances.
+
+All fine-tuned conditions use five epochs, BF16 mixed precision,
+AdamW, and development-set checkpoint selection.
+
+## Results
+
+Mixed Error Rate (MER); lower is better.
+
+| Evaluation Set | Whisper (zero-shot) | A | A-noise | B |
+|---|---:|---:|---:|---:|
+| Public Dev (6,186) | – | **21.1120%** | 22.2117% | 22.4049% |
+| Public Test (6,257) | – | **23.2746%** | 24.2819% | 24.6841% |
+| ESP32 Test (527) | 49.04% | 56.8532% | 56.8781% | **56.5050%** |
+| ESP32 Unflagged (489) | 49.85% | 56.0420% | 55.9056% | **55.6738%** |
+| ESP32 excl. 7 Whisper runaway utterances (520)* | 25.71% | 56.77% | 56.74% | **56.40%** |
+
+Bold marks the lowest fine-tuned condition. Whisper was
+evaluated on the ESP32 test set only.
+\* Secondary sensitivity analysis; the full 527-utterance
+set is the primary comparison.
+
+### Key Findings
+
+- Acoustic augmentation alone did not improve overall
+  ESP32 MER.
+- Adding in-domain recordings reduced ESP32 MER by
+  approximately 0.37 percentage points relative to
+  A-noise.
+- The corresponding block-bootstrap 95% confidence
+  interval was [-1.23, +0.47] percentage points.
+- No language-subgroup difference between fine-tuned
+  conditions was significant (e.g. English −4.03
+  points for A-noise and B vs. A, n=32, p=0.48 and 0.49, respectively;
+  Mandarin −0.68 points for B vs. A-noise, p=0.41).
+- Neither adaptation strategy improved the ESP32
+  code-switched subset relative to Condition A.
+- Zero-shot Whisper: 49.04% on all 527 ESP32
+  utterances (A − Whisper = +7.81 points, 95% CI
+  [−20.03, +27.95]). Its errors concentrate in seven
+  runaway-repetition utterances (1,838 insertions);
+  excluding them, Whisper reaches 25.71% (A − Whisper
+  = +31.06 points, [+28.18, +33.81]). Because the
+  held-out references were corrected from Whisper
+  large-v2 drafts, Whisper is a reference point,
+  not a controlled baseline.
+- Recognition errors were consistently elevated near
+  language-switch boundaries.
+- Condition B reduced insertion errors but increased
+  deletion errors.
+
+The statistical findings are exploratory because
+the held-out dataset contains only two recording
+sessions and each condition uses one training seed.
+
+## Codebase Map
+
+| Path | Purpose |
+|---|---|
+| `configs/` | Experiment and dataset configurations |
+| `src/codeswitch_asr/data.py` | Dataset handling and CTC vocabulary |
+| `src/codeswitch_asr/augment.py` | Acoustic augmentation |
+| `src/codeswitch_asr/segment.py` | Recording alignment and segmentation |
+| `src/codeswitch_asr/transcribe.py` | Zero-shot transcription (Whisper) |
+| `scripts/run_whisper_zeroshot.py` | Whisper zero-shot evaluation |
+| `src/codeswitch_asr/finetune.py` | Training and checkpoint evaluation |
+| `src/codeswitch_asr/evaluate.py` | Decoding and evaluation metrics |
+| `src/codeswitch_asr/analysis.py` | Statistical and switch-point analysis |
+| `scripts/` | Dataset preparation and experiment utilities |
+| `scripts/analyze_conditions.py` | Paired bootstrap and error analysis |
+| `tests/` | Automated regression tests |
+| `docs/` | Research and technical documentation |
+| `report/` | Final paper, figures, and aggregate evidence |
+| `logs/` | Experiment logs |
+| `.devcontainer/arch-latex/` | Arch Linux LaTeX research environment |
+| `pyproject.toml`, `uv.lock` | Python dependency management |
+
+## Setup and Reproduction
+
+### Environment
+
+Python 3.12 and [uv](https://docs.astral.sh/uv/)
+are required. GPU training requires a compatible
+NVIDIA driver and CUDA-enabled PyTorch.
 
 ```bash
-uv sync
-uv run python scripts/build_cs_dialogue_ctc.py --dataset-root "$CS_DIALOGUE_ROOT"
-uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_validated.yaml --dataset-root "$CS_DIALOGUE_ROOT" --device cuda --disable-wandb
+uv sync --locked
 ```
 
-The validated config writes to `checkpoints/ft_cs_dialogue_validated`.
+Experiments were conducted on a workstation equipped
+with two NVIDIA RTX 6000 Ada GPUs, each with 48 GB
+of GPU memory.
 
-A-noise uses the same settings plus training-audio augmentation. Copy `recordings/room_tone/`
-(from `scripts/prepare_ours.py`) to the repo first, listen to a preview, then train:
+### Public Dataset Preparation
+
+Obtain CS-Dialogue separately and set `CS_DIALOGUE_ROOT`
+to its local dataset directory.
 
 ```bash
-uv run python scripts/preview_augmentation.py --manifest data/cs_dialogue_pilot/manifest.csv -n 3
-uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_noise.yaml --dataset-root "$CS_DIALOGUE_ROOT" --device cuda
+uv run python scripts/build_cs_dialogue_ctc.py \
+    --dataset-root "$CS_DIALOGUE_ROOT"
 ```
 
-B adds the eligible utterances of our consented ESP32 **training** sessions
-(`recordings/ours/train_manifest.csv`, sessions 1-2) to the A-noise data. Room tone and reverb
-are applied to the public audio only; private audio is never augmented, never oversampled, and
-the test sessions (3-4) are read only to prove there is no overlap. Run the dry run first and
-read its `private_train` audit and `train_augmentation_preflight` before training (the dry run
-writes no files; it fails on the same room-tone or held-out-data problems training would):
+The validated pipeline retains 25,568 public training
+utterances and uses a train-only CTC vocabulary
+of 2,951 tokens.
+
+The generic `scripts/prepare_data.py` is a placeholder;
+automatic dataset downloading is not implemented.
+
+### Condition A
 
 ```bash
-uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_noise_ours.yaml --dataset-root "$CS_DIALOGUE_ROOT" --device cuda --dry-run
-uv run python -m codeswitch_asr.finetune train --config configs/ft_cs_dialogue_noise_ours.yaml --dataset-root "$CS_DIALOGUE_ROOT" --device cuda
+uv run python -m codeswitch_asr.finetune train \
+    --config configs/ft_cs_dialogue_validated.yaml \
+    --dataset-root "$CS_DIALOGUE_ROOT" \
+    --device cuda --disable-wandb
 ```
 
-Windows PowerShell commands, the eligibility policy and the evaluation steps are in
-[`docs/CTC_PIPELINE_SETUP.md`](docs/CTC_PIPELINE_SETUP.md#condition-b-private-training-data).
+### Condition A-noise
 
-Evaluate the official Public Test split only after selecting a checkpoint on development
-data. This is the verified interface; it does not perform training or select a checkpoint:
+Requires locally prepared room-tone recordings.
 
 ```bash
-uv run python -m codeswitch_asr.finetune evaluate --checkpoint checkpoints/ft_cs_dialogue_validated/best --config configs/ft_cs_dialogue_validated.yaml --dataset-root "$CS_DIALOGUE_ROOT" --split public_test --batch-size 4 --device cuda --mixed-precision bf16
+uv run python -m codeswitch_asr.finetune train \
+    --config configs/ft_cs_dialogue_noise.yaml \
+    --dataset-root "$CS_DIALOGUE_ROOT" \
+    --device cuda --disable-wandb
 ```
 
-## Experiments
+### Condition B
 
-Condition A is implemented and validated; A-noise is trained; B is implemented, not yet trained.
-Every fine-tuned condition starts from the same pretrained encoder with a fresh CTC head.
+Requires the private training manifest and room-tone
+recordings. Perform a dry run and inspect the
+data-isolation audit before training.
 
-| Experiment | Training data | Config | Implementation / validation |
-|---|---|---|---|
-| Zero-shot reference | none (off-the-shelf ASR model) | `configs/eval_zeroshot.yaml` | Separate Whisper pipeline implemented; comparison not reported here |
-| A | CS-Dialogue public train (clean) | `configs/ft_cs_dialogue_validated.yaml` | Implemented and GPU-validated |
-| A-noise | CS-Dialogue public train with noise augmentation | `configs/ft_cs_dialogue_noise.yaml` | Implemented; not yet trained. Needs `recordings/room_tone/` |
-| B | A-noise plus private training conversations | `configs/ft_cs_dialogue_noise_ours.yaml` | Implemented; not yet trained. Needs `recordings/ours/` + `recordings/room_tone/`; workstation dry run first |
+```bash
+uv run python -m codeswitch_asr.finetune train \
+    --config configs/ft_cs_dialogue_noise_ours.yaml \
+    --dataset-root "$CS_DIALOGUE_ROOT" \
+    --device cuda --dry-run
+```
 
-Condition A uses the official public development split for checkpoint selection and the
-official public test split for final evaluation. Private held-out recordings are planned,
-not part of this experiment.
-Metric: MER (character-level for Mandarin, word-level for English).
+```bash
+uv run python -m codeswitch_asr.finetune train \
+    --config configs/ft_cs_dialogue_noise_ours.yaml \
+    --dataset-root "$CS_DIALOGUE_ROOT" \
+    --device cuda --disable-wandb
+```
 
-## Data & privacy
+### Public Test Evaluation
 
-- The public corpus is [CS-Dialogue](https://huggingface.co/datasets/BAAI/CS-Dialogue),
-  licensed CC BY-NC-SA 4.0; it is not stored here. The license is non-commercial and
-  share-alike. See the dataset card for terms.
-- Our recordings are of real people and are **not** in this repository. They were made
-  with participants' consent (see `docs/recording_protocol.md`). Condition B trains on the
-  training sessions only; the code logs counts and utterance ids, never audio or transcripts.
+Example for Condition A:
 
-## Results summary
+```bash
+uv run python -m codeswitch_asr.finetune evaluate \
+    --checkpoint checkpoints/ft_cs_dialogue_validated/best \
+    --config configs/ft_cs_dialogue_validated.yaml \
+    --dataset-root "$CS_DIALOGUE_ROOT" \
+    --split public_test \
+    --batch-size 4 \
+    --device cuda \
+    --mixed-precision bf16
+```
 
-Condition A used the fresh XLS-R-300M checkpoint and validated settings in
-`configs/ft_cs_dialogue_validated.yaml`. The best checkpoint was selected using the full
-development split. Results from the GPU validation report:
+See [CTC Pipeline Setup](docs/CTC_PIPELINE_SETUP.md)
+for additional training and evaluation instructions,
+including Windows PowerShell commands.
 
-| Evaluation | MER |
-|---|---:|
-| Full Dev (6,186 utterances) | 21.1120% |
-| Official Public Test (6,257 utterances) | 23.2746% |
-| Code-switching Public Test (MIX, 1,034 utterances) | 22.6935% |
+### Automated Tests
 
-These are Condition A results only. A-noise is trained (results in W&B); B is implemented but not yet trained.
-See [`docs/CTC_GPU_VALIDATION_REPORT.md`](docs/CTC_GPU_VALIDATION_REPORT.md) for
-configuration, methodology, subgroup results, and limitations.
+```bash
+uv run pytest -q
+```
 
-## Training logs
+## Experiment Tracking
 
-No W&B run is required for reproduction; W&B logging is disabled in the validated
-configuration. Condition A was uploaded afterwards from its saved logs as run `A_clean`
-(`codeswitch-asr/codeswitch-asr`, ID `2mwhcmeh`, group `condition-comparison`); keep that run
-and update it in place rather than re-uploading. Its per-epoch timing is reconstructed from
-checkpoint timestamps, is only approximately comparable to live timing, and is incomplete
-(epoch 1 unavailable; 115.14 min covers epochs 2–5 only). A-noise (run `luk6jqpk`) and B log live to the same group. See [`docs/CTC_PIPELINE_SETUP.md`](docs/CTC_PIPELINE_SETUP.md#wb-tracking-and-timing)
-for metric definitions, timing boundaries and the update command.
+Experiments are recorded in Weights & Biases.
 
-## AI usage log
+Project: `codeswitch-asr/codeswitch-asr`
 
-AI usage log content is pending. Transcripts, if any, are in `transcripts/`.
+| Condition | Run ID |
+|---|---|
+| A | `2mwhcmeh` |
+| A-noise | `luk6jqpk` |
+| B | `yct4kikf` |
+
+[W&B Project](https://wandb.ai/codeswitch-asr/codeswitch-asr)
+
+Aggregate experiment records are also available locally:
+
+- [Summary Metrics](report/evidence/wandb_summary.json)
+- [Epoch Metrics](report/evidence/epoch_metrics.csv)
+
+Condition A's timing was reconstructed from checkpoint
+timestamps and is incomplete. It should not be treated
+as directly equivalent to live timing measurements.
+
+## Rebuilding the Paper
+
+Open the Arch Linux LaTeX DevContainer, or use a local
+TeX Live installation with IEEEtran and latexmk.
+
+```bash
+cd report
+latexmk -pdf -interaction=nonstopmode -halt-on-error report.tex
+```
+
+The training-curve export script is available in
+`report/scripts/export_wandb_results.py`.
+
+An authorized W&B API key is required to refresh
+the exported experiment records, but not to compile
+the existing paper.
+
+## Data and Privacy
+
+The public [CS-Dialogue dataset](https://huggingface.co/datasets/BAAI/CS-Dialogue)
+is licensed separately under CC BY-NC-SA 4.0.
+
+Private ESP32 recordings are collected with participant
+consent. Sessions 1-2 are reserved for training and
+sessions 3-4 for held-out evaluation.
+
+Private audio, participant transcripts, consent forms,
+raw prediction files, model checkpoints, and API
+credentials are not included in the repository.
+
+Full reproduction of the private-data experiments
+requires authorized access to the original recordings.
+
+## AI Usage Disclosure
+
+AI-assisted tools were used during development,
+debugging, code review, documentation, and preparation
+of the research paper.
+
+The project authors remain responsible for validating
+the implementation, experimental results, and academic
+claims.
+
 
 ## Team
 
-- Mia (Yuanrong) Shen
-- Charlie Wu
+- Shaocheng (Charlie) Wu
+- Yuanrong (Mia) Shen
+
+Department of Computer Science  
+Occidental College
 
 ## License
 
-MIT for the code -- see `LICENSE`. Datasets keep their own licenses.
+MIT for the source code. See [LICENSE](LICENSE).
+
+Datasets retain their respective licenses.
 
 ## References
 
-- Zhou et al., "CS-Dialogue: A 104-Hour Dataset of Spontaneous Mandarin-English
-  Code-Switching Dialogues for Speech Recognition," arXiv:2502.18913, 2025.
-- Graves et al., "Connectionist Temporal Classification: Labelling Unsegmented Sequence
-  Data with Recurrent Neural Networks," ICML 2006.
-- Baevski et al., "wav2vec 2.0: A Framework for Self-Supervised Learning of Speech
-  Representations," NeurIPS 2020.
+See the [final research paper](report/report.pdf)
+and [BibTeX bibliography](report/references.bib)
+for the complete academic references.

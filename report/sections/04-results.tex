@@ -1,0 +1,193 @@
+% !TeX root = ../report.tex
+
+\subsection{Training Convergence}
+
+All three experimental conditions exhibited
+consistent convergence over five epochs, with
+decreasing training loss, development loss,
+and development MER, as illustrated in
+Fig.~\ref{fig:training-curves}.
+
+Development MER decreased from 49.84\% to
+21.11\% (A), 58.69\% to 22.21\% (A-noise), and
+55.19\% to 22.40\% (B), relative reductions of
+57.64\%, 62.15\%, and 59.40\%; all three reached
+their lowest development MER at epoch five.
+Although A-noise achieved the lowest final
+development loss (0.6150), A achieved the lowest
+development MER, so lower CTC loss does not
+necessarily mean lower error rates.
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.9\textwidth]
+        {figures/training-curves.pdf}
+    \caption{Training convergence across three
+    experimental conditions over five epochs:
+    (a) training loss, (b) development loss,
+    and (c) development mixed error rate.
+    All curves are generated from recorded
+    Weights \& Biases experiment logs.}
+    \label{fig:training-curves}
+\end{figure*}
+
+\subsection{Recognition Performance}
+
+Table~\ref{tab:overall-mer} summarizes recognition
+performance across the three experimental
+conditions on the public and ESP32 datasets,
+with zero-shot Whisper as a reference.
+
+\begin{table}[t]
+    \centering
+    \caption{Overall MER (\%) across evaluation sets.
+    Lower is better; bold marks the lowest
+    fine-tuned condition. W: Whisper large-v2
+    zero-shot, ESP32 only. $^\dagger$Sensitivity
+    analysis excluding seven Whisper runaway
+    utterances.}
+    \label{tab:overall-mer}
+    \setlength{\tabcolsep}{4.5pt}
+    \begin{tabular}{lrrrr}
+        \toprule
+        Evaluation Set & W & A & A-noise & B \\
+        \midrule
+        Public Dev (6,186)
+            & -- & \textbf{21.11} & 22.21 & 22.40 \\
+        Public Test (6,257)
+            & -- & \textbf{23.27} & 24.28 & 24.68 \\
+        ESP32 Test (527)
+            & 49.04 & 56.85 & 56.88 & \textbf{56.50} \\
+        ESP32 Unflagged (489)
+            & 49.85 & 56.04 & 55.91 & \textbf{55.67} \\
+        ESP32 Excl.$^\dagger$ (520)
+            & 25.71 & 56.77 & 56.74 & \textbf{56.40} \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Condition A achieved the lowest public test
+MER, and Condition B the lowest fine-tuned ESP32
+MER. Relative to A, B reduced ESP32 MER by 0.35
+points (0.61\% relative) while increasing public
+test MER by 1.41 points (6.06\% relative); the
+unflagged subset showed the same pattern.
+
+\subsection{Zero-Shot Whisper Reference}
+
+On the full 527-utterance ESP32 set (primary
+comparison), Whisper achieved 49.04\% MER, 7.81
+points below A, but the paired bootstrap interval
+is wide ($[-20.03, 27.95]$) because its errors
+concentrate in a few utterances: insertions reach
+24.81\% of reference tokens (9.44--10.73\% for
+fine-tuned conditions), seven runaway utterances
+contribute 1,838 insertions, and 22 outputs are
+empty. Excluding those seven utterances
+(sensitivity analysis), Whisper reaches 25.71\%,
+31.06 points below A ($[28.18, 33.81]$), while
+the fine-tuned conditions barely change.
+Because the held-out references were corrected
+from Whisper drafts, both comparisons may
+favor Whisper, especially for substitutions and
+deletions; we treat it as a reference point
+rather than a controlled baseline.
+
+\subsection{Language-Specific Performance}
+
+Table~\ref{tab:language-mer} compares
+language-specific recognition performance
+on both test datasets.
+
+\begin{table}[t]
+    \centering
+    \caption{Language-specific MER (\%) on the
+    public and ESP32 test sets. W: Whisper
+    zero-shot; bold marks the lowest fine-tuned
+    condition.}
+    \label{tab:language-mer}
+    \begin{tabular}{llrrrr}
+        \toprule
+        Dataset & Lang. & W & A & A-noise & B \\
+        \midrule
+        \multirow{3}{*}{Public}
+            & CN & --
+            & \textbf{21.22} & 21.99 & 22.41 \\
+            & EN & --
+            & \textbf{31.22} & 33.15 & 33.51 \\
+            & MIX & --
+            & \textbf{22.69} & 23.65 & 24.04 \\
+        \midrule
+        \multirow{3}{*}{ESP32}
+            & CN & 64.51
+            & 54.27 & 53.78 & \textbf{53.11} \\
+            & EN & 28.23
+            & 78.23 & \textbf{74.19} & \textbf{74.19} \\
+            & MIX & 39.60
+            & \textbf{57.97} & 58.43 & 58.24 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+English-only utterances exhibited the highest
+MER across all fine-tuned conditions and both
+test sets.
+
+On the ESP32 test set, the augmented conditions
+showed 4.03 points lower English MER than
+Condition A, but this subset contains only 32
+utterances and the difference is not significant
+($p=0.48$ and $0.49$, respectively). Condition B showed the lowest observed
+Mandarin MER, but its differences from A-noise
+($-0.68$, $p=0.41$) and from A ($-1.16$, $p=0.17$)
+are also not significant. No language-subgroup
+difference between fine-tuned conditions reached
+significance.
+
+Whisper showed the opposite profile: lower
+English (28.23\%) but higher Mandarin MER
+(64.51\%), the latter inflated by runaway
+utterances (23.63\% when they are excluded).
+
+Neither augmented condition improved
+code-switched utterance recognition relative
+to Condition A.
+
+\subsection{Statistical Analysis}
+
+With 22 contiguous blocks of up to 25
+utterances, the block-bootstrap difference
+between B and A-noise was $-0.37$ points
+(95\% CI $[-1.23, 0.47]$). As the interval
+includes zero, there is insufficient evidence
+of a reliable improvement; with only two
+held-out sessions, these intervals remain
+exploratory.
+
+\subsection{Switch-Point and Error Analysis}
+
+Across 241 code-switched utterances containing
+684 language-switch boundaries, all conditions
+exhibited higher error rates near language
+transitions than farther from them.
+
+Within a one-token window, near-switch error
+rates were 63.15\%, 63.94\%, and 62.93\%
+for A, A-noise, and B, respectively,
+compared with 54.94\%, 55.20\%, and 55.50\%
+away from transitions.
+
+The same pattern persisted when insertion
+errors were excluded. Whisper showed a stronger
+contrast (57.86\% versus 28.92\%; 35.83\% versus
+19.83\% without insertions).
+Error decomposition further showed that
+Condition B reduced the number of insertions
+from 863 to 759 relative to Condition A,
+while its deletion rate increased from
+7.55\% to 9.04\%.
+
+Thus, the modest overall MER improvement
+reflects a change in error composition
+rather than uniform improvements across
+error types.

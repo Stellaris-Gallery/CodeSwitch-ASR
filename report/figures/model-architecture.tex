@@ -1,0 +1,41 @@
+% !TeX root = ../report.tex
+% Two rows of three blocks (read left to right, then right to left)
+% so the figure fits the four-page limit.
+
+\begin{tikzpicture}[
+    block/.style={
+        draw,
+        rounded corners=2pt,
+        align=center,
+        text width=2.25cm,
+        minimum height=0.95cm,
+        font=\footnotesize
+    },
+    flow/.style={->, thick}
+]
+
+\node[block, fill=gray!10] (audio) at (0,0)
+    {Raw Speech\\Waveform, 16 kHz};
+
+\node[block, fill=gray!15] (cnn) at (2.85,0)
+    {CNN Feature\\Encoder (Frozen)};
+
+\node[block, fill=blue!10] (encoder) at (5.7,0)
+    {Transformer Context\\Encoder (Fine-tuned)};
+
+\node[block, fill=orange!15] (ctc) at (5.7,-1.45)
+    {Linear CTC Head\\2,951 Tokens};
+
+\node[block, fill=green!10] (decoder) at (2.85,-1.45)
+    {Greedy CTC\\Decoding};
+
+\node[block] (output) at (0,-1.45)
+    {Mandarin--English\\Transcription};
+
+\draw[flow] (audio) -- (cnn);
+\draw[flow] (cnn) -- (encoder);
+\draw[flow] (encoder) -- (ctc);
+\draw[flow] (ctc) -- (decoder);
+\draw[flow] (decoder) -- (output);
+
+\end{tikzpicture}
