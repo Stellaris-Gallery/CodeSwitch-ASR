@@ -344,9 +344,12 @@ Occidental College
 
 ## License
 
-MIT for the source code. See [LICENSE](LICENSE).
+The project source code remains under MIT except for Shaocheng (Charlie) Wu’s
+original contributions to the files listed in [LICENSE](LICENSE). Those
+contributions are licensed under [MITNC-1.0](LICENSES/LicenseRef-MITNC-1.0.txt).
 
-Datasets retain their respective licenses.
+The joint paper, datasets, recordings and third-party materials retain their
+existing terms.
 
 ## References
 

@@ -1,3 +1,32 @@
+License scope for CodeSwitch-ASR
+
+Shaocheng (Charlie) Wu's original contributions to the following files are
+licensed under MITNC-1.0 (MIT + NO CLAUDE). The full terms appear in
+LICENSES/LicenseRef-MITNC-1.0.txt.
+
+  .devcontainer/arch-latex/Dockerfile
+  .devcontainer/arch-latex/devcontainer.json
+  .github/workflows/ci.yml
+  configs/ft_cs_dialogue.yaml
+  configs/ft_cs_dialogue_noise.yaml
+  configs/ft_cs_dialogue_overfit.yaml
+  configs/ft_cs_dialogue_validated.yaml
+  docs/CS_DIALOGUE_CONFIG_MIGRATION.md
+  docs/CTC_GPU_VALIDATION_REPORT.md
+  report/.gitignore
+  report/scripts/export_wandb_results.py
+  scripts/build_cs_dialogue_ctc.py
+  scripts/export_cs_dialogue_test.py
+  scripts/finalize_cs_dialogue.py
+  scripts/prepare_cs_dialogue.py
+  scripts/smoke_ctc_data.py
+  tests/test_data.py
+
+The MIT license below continues to apply to the remaining project source
+code. The MITNC-1.0 grant does not cover contributions by other authors,
+the joint research paper, research data, recordings or third-party works.
+Their existing terms remain unchanged.
+
 MIT License
 
 Copyright (c) 2026 The CodeSwitch-ASR authors
